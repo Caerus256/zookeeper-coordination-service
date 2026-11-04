@@ -1,0 +1,116 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{titlesec}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.6em}
+\setlist{itemsep=0.15em, topsep=0.2em, leftmargin=1.6em}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{1.1em}{0.4em}
+
+\frenchspacing
+
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries Project 34: ZooKeeper-Inspired Coordination Service}\\[0.8em]
+  \textbf{Course:} Distributed Systems \quad|\quad \textbf{Language:} Go\\[0.3em]
+  \textbf{Team 17:} \mbox{Maram Charan Teja (2025201010)}, \mbox{Madaka Narasinga Rao (2025201011)},
+  \mbox{Bhanu Sai Akhil (2025201101)}
+\end{center}
+
+\section{Project Description}
+
+Distributed applications often need their machines to agree on small pieces of shared state,
+like which machine is the leader or who holds a lock. Writing this logic into every application
+is hard, so systems like Apache ZooKeeper provide it as a separate coordination service. For this
+project we are building our own small coordination service based on the ideas behind ZooKeeper.
+
+Our service runs on an ensemble of 3 to 5 servers. A client can connect to any of them and sees a
+tree of small data nodes, much like a file system. Every node has a version number, so a client
+can make its update conditional and we avoid lost updates. Nodes can be persistent, ephemeral
+(tied to a client session and deleted automatically when that session expires) or sequential
+(the server adds an increasing number to the name). Clients can also set one-shot watches to get
+notified the next time a node or its children change.
+
+All writes go into a replicated log, and the servers use consensus to agree on the order of the
+entries. Every server applies the committed entries in the same order, so the ensemble works as a
+replicated state machine and keeps running as long as a majority of servers are up. We only
+acknowledge a write after it has been committed. Clients keep their sessions alive with
+heartbeats. When a session times out, the expiry also goes through the log, so every server
+agrees on when it ended and which ephemeral nodes to remove.
+
+On top of this we will build two recipes, a distributed lock and leader election. In both, each
+contender only waits on the node that comes right before its own.
+
+Our design is based on the ZooKeeper paper (Hunt et al., USENIX ATC 2010) and the Apache
+ZooKeeper Programmer's Guide. It is a course project for learning, so it will not be compatible
+with Apache ZooKeeper.
+
+\section{Goals}
+
+\begin{itemize}
+  \item Build an ensemble of 3 to 5 servers with a hierarchical namespace, versioned updates,
+        one-shot watches, and persistent, ephemeral and sequential nodes.
+  \item Order all writes through a consensus-based log. Then state exactly what we guarantee
+        about read freshness and per-client ordering, and under which failure assumptions.
+  \item Keep the service running when a minority of servers crash, let restarted servers
+        recover, decide session expiry through the replicated log, support client reconnection,
+        and handle retried requests safely.
+  \item Implement a lock and leader election using sequential ephemeral nodes, where each
+        contender watches the node just before it.
+  \item Demonstrate server failure, session expiry and reconnection, and measure operation
+        latency and failover time.
+  \item Understand the concepts behind our design, such as replication, consensus, ordering,
+        sessions and failure detection, well enough to explain and defend our choices.
+\end{itemize}
+
+\section{Tools and Technologies}
+
+\begin{itemize}
+  \item Go, mostly its standard library, for the servers, client library and tests.
+  \item TCP sockets for client-to-server and server-to-server communication.
+  \item Our own implementation of Raft-style consensus for leader election and log replication
+        among the servers. (Apache ZooKeeper itself uses a different protocol called Zab.)
+  \item A log stored on disk, so that a server can recover after a restart.
+  \item Go's built-in testing tools, including the race detector, plus scripts that start, kill
+        and restart server processes to simulate failures.
+  \item A benchmark program for latency and failover time, and Git for version control.
+\end{itemize}
+
+\section{Special System Requirements}
+
+We do not need any special computing resources such as RCE. One laptop is enough, because all the
+servers and clients run as separate processes on the same machine. The only software we need is
+the Go toolchain, Git and a terminal. All of it is free and open source, and we will not use any
+cloud services or paid software.
+
+We follow the course project description for the requirements. For the design we are using the
+Apache ZooKeeper Programmer's Guide, the ZooKeeper paper and the Raft paper (Ongaro and
+Ousterhout, 2014).
+
+\section{Expected Outcomes}
+
+\begin{enumerate}
+  \item A working service with 3 to 5 servers, plus a client library that handles creating,
+        reading, conditionally updating and deleting nodes, listing children, sessions and
+        watches.
+  \item A distributed lock and a leader election recipe that provide mutual exclusion and hand
+        over control when the current holder fails.
+  \item Live demos: we kill the leader and the remaining servers keep serving; a client session
+        expires and its ephemeral nodes disappear on all servers; a client reconnects to a
+        different server; and a restarted server catches up.
+  \item A clear statement of what our service guarantees about read freshness and per-client
+        ordering, and what it does not guarantee.
+  \item Operation latency and failover time, measured on 3-server and 5-server ensembles.
+  \item A test suite covering server crashes and restarts, loss of a majority, session expiry,
+        reconnection and retried requests, along with documents describing our requirements,
+        architecture, design decisions and test plan for the demo and viva.
+\end{enumerate}
+
+\end{document}
