@@ -1,0 +1,16 @@
+# build and test output
+/bin/
+*.test
+*.out
+/results/tmp/
+
+# local server data (should live in ~/.zkdata, but just in case)
+.zkdata/
+
+# plan-execution scratch (superpowers)
+.superpowers/
+
+# LaTeX build files for the write-up
+docs/course/*.aux
+docs/course/*.log
+docs/course/*.synctex.gz
