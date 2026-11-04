@@ -1,25 +1,51 @@
 # Guarantees
 
-These are the guarantees our coordination service makes. Every test cites one of these ids (G1–G9). Source: plan §C.
+What our service promises, and the failure model those promises assume. Each test says which of these it checks (G1 to G9).
 
-- **G1 Linearizable writes.** Create, delete, setData, session create/close/expire and sync are all Raft log entries, applied in index order on every server. A write is acknowledged only after it has been committed (fsynced on a majority) **and** applied on the server that answers.
-- **G2 Exactly-once writes per session.** Each write carries `(SessionID, Seq)`. The state machine applies a seq at most once and returns the cached result to any retry. The client library allows **one outstanding write per session**.
-- **G3 FIFO client order.** A session's operations take effect in the order the library sends them. The server handles each connection's requests one at a time, in arrival order. After a reconnect, the client resends unanswered requests in their original order.
-- **G4 Read-your-writes and monotonic reads, also across servers.** Every response carries the server's `lastApplied` zxid, and the client keeps the largest one it has seen as `lastZxid`. A server refuses a connect or reconnect while `lastApplied < lastZxid` (it waits up to `CatchUpWait`, then returns `ErrNotReady`).
-- **G5 Plain reads are sequentially consistent, not linearizable.** They are served from the local copy and can miss other clients' writes that this server has not applied yet. No hard time bound is guaranteed. Best-effort bound: a server that has lost contact with the leader (as follower) or with a quorum (as leader) for more than 500 ms stops serving and closes its client connections.
-- **G6 Sync followed by a read is linearizable.** `Sync` commits a no-op entry and returns after the local server has applied it. A read after it reflects every write committed before `Sync` was called.
-- **G7 Watches.** A watch fires once, with at most one event per registration. Events travel on the session's FIFO stream, so the event arrives before any response that shows the change. Several changes can merge into one event. After a reconnect the client re-registers its watches along with `lastZxid`, and the server fires immediately for changes the client missed. Exception (same as ZooKeeper): a node created and deleted entirely while the client was disconnected goes unreported.
-- **G8 Sessions and ephemerals.** A session ends only through a `CloseSession` log entry, from an explicit close or a leader-decided expiry. All of its ephemerals are deleted at that log position on every server. A new leader gives every session a fresh full timeout, so a failover alone never expires sessions. Writes from an ended session fail with `SessionExpired`, and that check happens at apply time.
-- **G9 Availability.** The service keeps working while a majority (2 of 3, 3 of 4, 3 of 5) is up and connected. Without a majority, writes and session operations fail after their deadline and the remaining servers stop serving.
+## G1. Writes are linearizable
+
+Create, delete, setData, session create/close/expire and sync all go through the Raft log, and every server applies log entries in index order. A write is only acknowledged after it is committed (fsynced on a majority of servers) and applied on the server that answers the client.
+
+## G2. Each write happens exactly once per session
+
+Every write carries `(SessionID, Seq)`. The state machine applies a given seq at most once and gives any retry the cached result. The client library only allows one outstanding write per session, so keeping the last result is enough.
+
+## G3. A session's operations happen in order
+
+A session's operations take effect in the order the client library sends them. The server handles each connection's requests one at a time, in arrival order, and after a reconnect the client resends unanswered requests in their original order.
+
+## G4. Read-your-writes and monotonic reads, even across servers
+
+Every response carries the server's `lastApplied` zxid, and the client remembers the largest one it has seen as `lastZxid`. A server won't accept a connect or reconnect while its `lastApplied` is behind `lastZxid`. It waits up to `CatchUpWait` and then returns `ErrNotReady`. So a client never sees older state than it has already seen, even after switching to a different server.
+
+## G5. Plain reads are sequentially consistent, not linearizable
+
+Plain reads come from the server's local copy, so they can miss other clients' writes that this server hasn't applied yet. There's no hard limit on how stale they can be. In practice, a server that loses contact with the leader (as a follower) or with a quorum (as the leader) for more than 500 ms stops serving and closes its client connections.
+
+## G6. Sync followed by a read is linearizable
+
+`Sync` commits a no-op entry and returns once the local server has applied it. A read after that sees every write that was committed before `Sync` was called.
+
+## G7. Watches
+
+A watch fires once and delivers at most one event. Events go out on the same ordered stream as responses, so the client gets the event before any response that shows the change. Several changes can collapse into one event. After a reconnect, the client re-registers its watches along with `lastZxid`, and the server fires straight away for anything the client missed. The one gap, which ZooKeeper has too, is a node that was created and deleted entirely while the client was disconnected.
+
+## G8. Sessions and ephemeral nodes
+
+A session only ends through a `CloseSession` log entry, either from an explicit close or because the leader decided it expired. All of its ephemeral nodes are deleted at that point in the log on every server. A new leader gives every session a fresh full timeout, so a failover on its own never expires anyone. Writes from a session that has ended fail with `SessionExpired`, and that check happens when the entry is applied.
+
+## G9. Availability
+
+The service keeps working while a majority of servers (2 of 3, 3 of 4 or 3 of 5) is up and connected. Without a majority, writes and session operations fail once their deadline passes, and the servers that are still up stop serving.
 
 ## Failure model
 
-Servers crash and recover with stable storage. The network is asynchronous and can drop, delay, duplicate or reorder messages, and partition. There are no Byzantine faults. Liveness assumes delays eventually stay well below the election timeout. Clients crash and stop.
+Servers can crash and come back with their disk intact. The network can drop, delay, duplicate or reorder messages, and it can partition. We don't handle Byzantine faults. To make progress, network delays eventually have to settle well below the election timeout. Clients can crash, and they don't come back.
 
-## Lock caveat
+## Locks
 
-Mutual exclusion holds among clients whose sessions are live. A holder paused past its timeout can still believe it holds the lock, so `Token()` returns the lock node's sequence number, which only increases within a lock dir, as a fencing token.
+Mutual exclusion holds among clients whose sessions are alive. A holder that gets paused past its session timeout can still think it holds the lock. That's why `Token()` returns the lock node's sequence number, which only goes up within a lock directory, so it can be used as a fencing token.
 
-## Non-goals
+## Out of scope
 
-ACLs/auth, session passwords, dynamic membership, snapshots/log compaction, read-only mode, multi-op transactions, ZooKeeper wire compatibility, pipelined writes.
+ACLs and authentication, session passwords, adding or removing servers at runtime, snapshots and log compaction, read-only mode, multi-op transactions, ZooKeeper wire compatibility and pipelined writes.

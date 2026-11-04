@@ -1,9 +1,13 @@
 # Binaries
 
-| Binary | Purpose | Plan task |
-|---|---|---|
-| `zkserver` | One ensemble server | T15 |
-| `zkcli` | Data commands (create / get / set / delete / ls / stat / sync / watch / hold / info), `cluster` control (start / stop / kill / restart / status / leader / wipe), `lock` and `elect` demos | T15 |
-| `zkcli bench` | Latency and failover benchmarks, written to CSV | T18 |
+There are two programs, both added in Task 15.
 
-Each binary is `cmd/<name>/`. `zkcli` keeps one file per command group: `ops.go`, `cluster.go`, `recipes.go`, `bench.go`.
+`zkserver` runs one server in the ensemble.
+
+`zkcli` is the client and the tool for everything else:
+- data commands: create, get, set, delete, ls, stat, sync, watch, hold and info
+- `cluster` commands to start, stop, kill, restart and check a local ensemble
+- the `lock` and `elect` demos
+- `bench` for the latency and failover measurements (Task 18)
+
+`zkcli` has one file per group of commands: `ops.go`, `cluster.go`, `recipes.go` and `bench.go`.

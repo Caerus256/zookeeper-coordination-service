@@ -32,7 +32,7 @@ e2e: build
 lin:
 	$(GO) test -tags linearizability ./tests/...
 
-# Sequential on purpose: tests only run once lint is clean, and output never interleaves.
+# Lint first, then tests, so we never test unformatted code and the output doesn't get mixed up.
 check:
 	@$(MAKE) --no-print-directory lint
 	@$(MAKE) --no-print-directory test

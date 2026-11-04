@@ -7,9 +7,6 @@
 # local server data (should live in ~/.zkdata, but just in case)
 .zkdata/
 
-# plan-execution scratch (superpowers)
-.superpowers/
-
 # LaTeX build files for the write-up
 docs/course/*.aux
 docs/course/*.log
