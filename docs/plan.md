@@ -188,6 +188,7 @@ func TestSetDataVersions(t *testing.T)       // SetData(v=1) on version 0 → Er
 func TestDelete(t *testing.T)                // non-empty → ErrNotEmpty; "/" → ErrBadArguments; bad version → ErrBadVersion; ok → parent Cversion+1, Pzxid=zxid, NumChildren-1
 func TestChildrenSorted(t *testing.T)        // create c,a,b → ["a","b","c"]
 func TestDigest(t *testing.T)                // same ops on two trees → equal; one extra SetData → different
+func TestCreateCopiesData(t *testing.T)      // caller changes its buffer after SetData → Get still returns the original bytes
 ```
 
 Each node is `{data []byte; stat proto.Stat; children map[string]*node}`, and a map from full path to node gives quick lookups. Sort names before returning them.
@@ -243,7 +244,7 @@ Uses `Tree` (Task 2), `WatchManager` and `Watcher` (Task 3), and `proto.Command`
 How Apply handles each command:
 - `CmdCreateSession` creates a session with `ID = int64(index)` and the timeout from `cmd.TimeoutMs`.
 - Any session-scoped command from an unknown session returns `ErrSessionExpired`.
-- If `cmd.Seq ≤ session.LastSeq`, return the cached `LastResult` and change nothing.
+- If `cmd.Seq ≤ session.LastSeq`, return the cached `LastResult` and change nothing. A `Seq` of 0 means the request has no sequence number, so it's never treated as a retry.
 - Otherwise apply it and store `(Seq, Result)`, even when the result is an error.
 - `CmdCloseSession` deletes the session's ephemerals in sorted path order at zxid=index, then removes the session. For an unknown session it does nothing.
 - `CmdSync` only moves `LastApplied` forward.
@@ -264,6 +265,9 @@ func TestSetWatchesRules(t *testing.T)                // one case per rule above
 func TestDeterminism(t *testing.T)                    // 2000 random commands (seeded) applied to two FSMs → equal Digest
 func TestNoLostWatchUnderConcurrentWrites(t *testing.T) // RF-1: 1000 rounds; goroutine A: Get(/a, w); goroutine B: Apply SetData /a.
                                                       // invariant per round: A's returned Version == final Version OR w received NodeDataChanged
+func TestWriteCannotLandBetweenReadAndWatch(t *testing.T) // RF-1 without luck: testHookAfterRead fires a SetData between Get's read and its watch registration → the event still arrives
+func TestSeqZeroIsNotDeduplicated(t *testing.T)       // two creates with Seq 0 → both applied
+func TestCloseSessionSkipsNodesDeletedByOthers(t *testing.T) // owner's ephemeral deleted by another session and recreated as persistent → closing the owner leaves it alone
 ```
 
 One `sync.RWMutex` covers the tree, the sessions and lastApplied. Each session keeps an `ephemerals map[string]struct{}`, updated on create, delete and close.

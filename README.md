@@ -4,7 +4,7 @@ Our project for the Distributed Systems course (Project 34), by Team 17: Maram C
 
 We're building a small ZooKeeper-like service in Go. It runs on 3 to 5 servers that agree on every write through our own Raft implementation. On top of that there are sessions, ephemeral and sequential nodes, one-shot watches, and lock and leader election recipes.
 
-Right now the repo has the project skeleton and the protocol types. Nothing runs yet.
+So far we have the protocol types and the state machine (data tree, watches and sessions) with their tests. There's no server or Raft yet, so nothing runs on its own.
 
 ## Layout
 
