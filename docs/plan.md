@@ -289,8 +289,8 @@ Provides:
 - `Entry{Index, Term uint64; Data []byte}` (`Data == nil` means a leader no-op); `ApplyMsg{Index, Term uint64; Data []byte}`; `HardState{Term uint64; VotedFor int}`
 - `type Transport interface{ RequestVote(ctx context.Context, to int, a *RequestVoteArgs) (*RequestVoteReply, error); AppendEntries(ctx context.Context, to int, a *AppendEntriesArgs) (*AppendEntriesReply, error) }`
 - `type Storage interface{ LoadState() (HardState, []Entry, error); SaveHardState(HardState) error; Append([]Entry) error; TruncateFrom(index uint64) error; Close() error }`; `NewMemStorage() *MemStorage`
-- `newSimNetwork() *simNetwork` (test only, in `sim_test.go`): `Transport(id) Transport`, `Register(id int, n *Node)`, `Disconnect(id)`, `Connect(id)`, `SetReliable(bool)` (unreliable mode drops 10% of messages and delays the rest by 0 to 27 ms), `SetLongReordering(bool)`
-- `newSimCluster(t, n int, reliable bool) *simCluster` (test only, in `sim_test.go`): `CheckOneLeader() int`, `CheckNoLeader()`, `CheckTerms() uint64`, `Disconnect/Connect(id)`, `Crash(id)`, `Restart(id)` (keeps that id's Storage), `One(data []byte, expected int) uint64`, `NCommitted(index uint64) (int, []byte)`. Its safety checker fails the test if two nodes ever apply different data at the same index.
+- `newSimNetwork() *simNetwork` (test only, in `sim_test.go`): `Transport(id) Transport`, `Register(id int, n *Node)`, `Disconnect(id)`, `Connect(id)`, `Partition(groups ...[]int)`, `Heal()`, `SetReliable(bool)` (unreliable mode drops 10% of messages and delays the rest by 0 to 27 ms), `SetLongReordering(bool)`
+- `newSimCluster(t, n int, reliable bool) *simCluster` (test only, in `sim_test.go`): `CheckOneLeader() int`, `CheckNoLeader()`, `CheckTerms() uint64`, `Disconnect/Connect(id)`, `Partition/Heal`, `Crash(id)`, `Restart(id)` (keeps that id's Storage). A background monitor fails the test if any term ever has two leaders. Task 6 adds `One(data []byte, expected int) uint64`, `NCommitted(index uint64) (int, []byte)` and a checker that fails the test if two nodes ever apply different data at the same index, since those need committed entries.
 
 Rules to follow. Put the Raft paper section in a comment next to each one:
 - Step down whenever you see a higher term.
@@ -308,15 +308,29 @@ func TestReElection(t *testing.T)         // disconnect leader → new leader �
 func TestManyElections5(t *testing.T)     // 10 rounds: disconnect 2 random of 5, CheckOneLeader, reconnect; never two leaders in the same term (checker)
 func TestLeaderStepsDownWithoutQuorum(t *testing.T) // isolate leader alone → within 1s its Status().Role != Leader and QuorumActive false
 func TestEvenSplit4(t *testing.T)         // 4 nodes: partition 2|2 → CheckNoLeader after 2s (majority is 3, not 2); heal → exactly one leader
+func TestStopLeavesNoGoroutines(t *testing.T) // 3-node cluster elects, then every node stops → goroutine count back to where it started (±2)
+```
+
+Unit tests in `internal/raft/raft_test.go` call the handlers directly:
+
+```go
+func TestVotePersistsAcrossRestart(t *testing.T) // vote for 2 in term 5, rebuild the node from the same storage → refuses 3 in term 5, still says yes to 2
+func TestVoteRefusedForStaleLog(t *testing.T)    // our log ends at (index 2, term 3): no vote for last term 2, or for term 3 at index 1; yes for (2, 3)
+func TestStaleRequestsRejected(t *testing.T)     // term 5 node: RequestVote and AppendEntries from older terms → refused, reply carries term 5
+func TestHigherTermMakesUsFollow(t *testing.T)   // AppendEntries in term 7 → follower in term 7, LeaderID and LeaderCommit recorded
+func TestProposeOnlyOnLeader(t *testing.T)       // one-node cluster elects itself, Propose → index 1; a follower → ErrNotLeader
+func TestNewRejectsBadConfig(t *testing.T)       // missing transport/storage, self not in Peers, duplicate or zero ids, bad timings → error
+func TestRoleString(t *testing.T)                // "follower", "candidate", "leader"
+func TestMemStorage(t *testing.T)                // append, truncate, append again; LoadState returns copies
 ```
 
 This task covers the election, heartbeat-only AppendEntries, `MemStorage` and `sim_test.go`.
 
-- [ ] Done: `go test -race -count=20 -run Election ./internal/raft/` passes
+- [ ] Done: `go test -race -count=20 ./internal/raft/` passes (the whole package, since `-run Election` would skip two of the tests)
 
 ### Task 6: Raft log replication, commit and apply
 
-Files: change `internal/raft/raft.go` and `log.go`, add `internal/raft/replicate.go`, tests in `internal/raft/replicate_test.go`.
+Files: change `internal/raft/raft.go` and `log.go`, add `internal/raft/replicate.go`, tests in `internal/raft/replicate_test.go`. Also add `One`, `NCommitted` and the apply checker to `sim_test.go` (see Task 5).
 
 No new API. `Propose`, `ApplyCh` and `Status.CommitIndex` / `LeaderCommit` start working for real.
 
