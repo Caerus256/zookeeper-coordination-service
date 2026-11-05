@@ -203,7 +203,7 @@ Provides (safe to call from many goroutines):
 - `type Watcher interface{ Notify(ev proto.WatchEvent) }` (implementations must not block)
 - `NewWatchManager() *WatchManager`; `(m) Add(path string, k WatchKind, w Watcher)`; `(m) Trigger(path string, ev proto.EventType, zxid int64)`; `(m) RemoveWatcher(w Watcher)`; `(m) Count() int`
 
-Which watches fire: `NodeCreated` and `NodeDataChanged` fire Data watches, `NodeDeleted` fires both Data and Child watches, and `NodeChildrenChanged` fires Child watches. A watch is removed once it fires.
+Which watches fire: `NodeCreated` and `NodeDataChanged` fire Data watches, `NodeDeleted` fires both Data and Child watches, and `NodeChildrenChanged` fires Child watches. A watch is removed once it fires. A watcher that had both kinds of watch on a deleted node gets one `NodeDeleted`, not two (same as ZooKeeper).
 
 Tests:
 
@@ -214,6 +214,8 @@ func TestDeleteFiresDataAndChild(t *testing.T)   // Add(/a,Data,w1); Add(/a,Chil
 func TestChildrenChangedOnlyChild(t *testing.T)  // Add(/a,Data,w1); Add(/a,Child,w2); Trigger(/a,ChildrenChanged) → w1 0, w2 1
 func TestDuplicateRegistrationCoalesces(t *testing.T) // Add same (path,kind,w) twice → 1 event
 func TestRemoveWatcher(t *testing.T)             // Add; RemoveWatcher(w); Trigger → 0 events; Count()==0
+func TestWatchesArePerPath(t *testing.T)         // Add(/a,Data,w); Trigger(/b,DataChanged) → 0 events; Count()==1
+func TestDeleteNotifiesWatcherOnce(t *testing.T) // Add(/a,Data,w); Add(/a,Child,w); Trigger(/a,Deleted) → exactly 1 event
 ```
 
 Use `map[WatchKind]map[string]map[Watcher]struct{}` behind one mutex, and call `Notify` only after removing the entries.
@@ -525,6 +527,7 @@ Rules inside the client:
 - `lastZxid` is the largest zxid seen in any response or event.
 - Ping every timeout/3. If no frame arrives for 2·timeout/3, treat the connection as lost.
 - A watch channel has capacity 1, gets exactly one Event and is then closed. When the session expires, every outstanding watch channel gets `EventSessionExpired`.
+- The server sends one `NodeDeleted` per connection even if the client had both a data watch and a child watch on that node, so the client passes that one event to every watch channel it has for the path.
 
 Tests (on `cluster.NewInProcess` with n=1, then n=3):
 
