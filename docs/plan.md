@@ -395,7 +395,7 @@ These are unexported because only `server` uses them. `raft` itself doesn't do a
 - `newPeerServer() *peerServer`; `(s) register(name string, rcvr any) error`; `(s) serve(l net.Listener)`; `(s) close()`. It wraps `rpc.NewServer()`, and one listener carries both the `Raft.*` and `Peer.*` services.
 - `newPeerClient(self int, addrs map[int]string, filter func(to int) bool) *peerClient`; `(c) call(ctx context.Context, to int, method string, args, reply any) error`; `(c) close()`
   - It uses `rpc.Client.Go` and selects on `ctx.Done()`.
-  - On `rpc.ErrShutdown` or any I/O error it drops the cached client and dials again on the next call.
+  - On `rpc.ErrShutdown` or any I/O error it drops the cached client and dials again. If the failed client was a cached one (not freshly dialled), the call is retried once on the new connection, so a peer restart costs one failed dial, not a failed RPC.
   - If `filter(to)` returns false, it returns `errUnreachable` straight away (used for fault injection in tests).
 - `newRaftTransport(c *peerClient) raft.Transport`, and `type RaftService struct{ Node *raft.Node }` with `RequestVote(a *raft.RequestVoteArgs, r *raft.RequestVoteReply) error` and `AppendEntries(...) error`. `RaftService` is exported because `net/rpc` needs exported methods.
 
@@ -444,7 +444,7 @@ func TestSlowConsumerDoesNotStallApply(t *testing.T) // RF-2: Hooks.StallWriter(
 func TestServerInfoAdmin(t *testing.T)     // admin connect → Info.Role "leader", Serving true, LastApplied ≥ 1
 ```
 
-- [ ] Done: `go test -race ./internal/server/` passes
+- [x] Done (Nov 11): `go test -race ./internal/server/` passes. Task 8's `peer.go` went in at the same time because `propose` and the tracker need it to compile.
 
 ### Task 10: Sessions (one server)
 
@@ -478,7 +478,7 @@ func TestReconnectKeepsEphemerals(t *testing.T)      // drop TCP, reconnect same
 func TestDroppedResponseRetrySafe(t *testing.T)      // Hooks.DropResponseAfterApply(OpCreate) once → conn closed; reconnect same session, resend same Seq → same Path, 1 child
 ```
 
-- [ ] Done: `go test -race -count=3 ./internal/server/` passes
+- [x] Done (Nov 11): `go test -race -count=3 ./internal/server/` passes
 
 ### Task 11: Several servers
 
@@ -487,7 +487,7 @@ Raft integration, forwarding to the leader, the serving rule, and the in-process
 Files: add `internal/server/peer_service.go` and `serving.go`, change `server.go`, `propose.go` and `tracker.go`, and extend `internal/cluster/inprocess.go` to n>1 with real Raft, Kill, Restart and Partition. Tests in `internal/server/cluster_test.go`, in the external package `server_test` so they can import `client` and `internal/cluster` without an import cycle.
 
 What changes:
-- `server.New` builds a `raft.Node` with `OpenFileStorage(DataDir, Fsync)` and a peer transport, unless `cfg.Consensus` is set.
+- `server.New` builds a `raft.Node` with `OpenFileStorage(DataDir, Fsync)` and a peer transport, unless `cfg.Consensus` is set. `Config.Storage` (added in Task 11) overrides the storage: the in-process cluster passes one `MemStorage` per id so a restarted server keeps its log. Until Task 7 lands, `openStorage` in `server.go` returns a `MemStorage` and has to be switched to `OpenFileStorage`.
 - `PeerService` gets two methods: `Forward(a *ForwardArgs, r *ForwardReply) error` (`ForwardArgs{Cmd proto.Command}`, `ForwardReply{Index, Term uint64; NotLeader bool}`; the leader fills in `TimeMs`) and `Touch(a *TouchArgs, r *TouchReply) error` (`TouchArgs{IDs []int64}`).
 - On a follower, `propose` calls `Peer.Forward` on `Status().LeaderID`. If there's no leader, or the reply says `NotLeader`, it returns `ErrNotReady` right away.
 - The serving rule:
@@ -513,6 +513,8 @@ func TestNoMajorityNoWrites(t *testing.T)             // Kill 2 of 3 → write r
 ```
 
 - [ ] Done: `go test -race -count=3 ./internal/server/` passes
+
+Status (Nov 11): the code is in (`peer_service.go`, `serving.go`, forwarding in `propose.go`, touch forwarding in `tracker.go`, `cluster.NewInProcess` for any n). The tests are written but need Raft log replication (Task 6), so `cluster_test.go`, `peer_multiserver_test.go` and the n=3 client tests sit behind the `multiserver` build tag: `go test -race -tags multiserver ./internal/server/ ./client/`. When Task 6 is merged, delete the `//go:build multiserver` lines and `client/sizes_single_test.go`.
 
 ### Task 12: Client library basics (`client`)
 
@@ -559,7 +561,7 @@ func TestCloseRemovesEphemerals(t *testing.T) // Close() → other client sees e
 func TestAbandonExpires(t *testing.T)        // Abandon() → other client sees ephemeral gone within timeout+1s
 ```
 
-- [ ] Done: `go test -race ./client/` passes
+- [x] Done (Nov 11): `go test -race ./client/` passes with n=1; n=3 runs under `-tags multiserver` once Task 6 lands. Ops already retry on `ErrNotReady` with the same seq (50 ms to 1 s backoff); reconnecting is still Task 13.
 
 ### Task 13: Client reconnects, retries and watch re-registration
 
