@@ -1,9 +1,3 @@
-//go:build multiserver
-
-// Task 11 tests. They need Raft log replication (Task 6) to pass, so until
-// it lands they only run with `go test -tags multiserver ./internal/server/`.
-// Once Task 6 is merged, delete the build tag line above.
-
 package server_test
 
 import (

@@ -1,9 +1,3 @@
-//go:build multiserver
-
-// This file needs Raft log replication (Task 6). Until it lands, the tests
-// in here run only with `go test -tags multiserver`; once it does, drop the
-// build tag line above and fold TestRaftOverTCPCommits into TestRaftOverTCP.
-
 package server
 
 import (
@@ -23,10 +17,11 @@ func TestRaftOverTCPCommits(t *testing.T) {
 	// Drain the apply channels so a slow reader never holds anything up.
 	applied := map[int]chan raft.ApplyMsg{}
 	for id, node := range c.nodes {
-		applied[id] = make(chan raft.ApplyMsg, 64)
+		ch := make(chan raft.ApplyMsg, 64) // local, so the goroutine never reads the map
+		applied[id] = ch
 		go func() {
 			for msg := range node.ApplyCh() {
-				applied[id] <- msg
+				ch <- msg
 			}
 		}()
 	}
