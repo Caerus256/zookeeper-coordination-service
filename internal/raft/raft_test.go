@@ -139,11 +139,13 @@ func TestProposeOnlyOnLeader(t *testing.T) {
 	solo.Start()
 	tu.Eventually(t, 2*time.Second, func() bool { return solo.Status().Role == Leader }, "single node never became leader")
 
+	before := solo.Status()
 	index, term, err := solo.Propose([]byte("x"))
 	tu.NoErr(t, err)
-	tu.Eq(t, index, uint64(1))
-	tu.Eq(t, term, solo.Status().Term)
-	tu.Eq(t, solo.Status().LastIndex, uint64(1))
+	tu.Eq(t, index, before.LastIndex+1) // after the leader's no-op
+	tu.Eq(t, term, before.Term)
+	tu.Eventually(t, time.Second, func() bool { return solo.Status().CommitIndex >= index },
+		"a one-node cluster should commit straight away")
 
 	follower := newTestNode(t, 1, []int{1, 2, 3}, NewMemStorage())
 	_, _, err = follower.Propose([]byte("x"))

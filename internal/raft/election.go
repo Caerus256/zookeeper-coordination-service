@@ -60,8 +60,23 @@ func (n *Node) becomeLeaderLocked() {
 		n.lastAck[p] = now
 	}
 	n.quorumActive = true
+
+	n.nextIndex = make(map[int]uint64, len(n.others))
+	n.matchIndex = make(map[int]uint64, len(n.others))
+	n.lastSent = make(map[int]time.Time, len(n.others))
+	for _, p := range n.others {
+		n.nextIndex[p] = n.log.lastIndex() + 1
+	}
+	// A no-op from our own term lets us commit everything earlier leaders
+	// left behind (Raft paper 5.4.2 and 8), and Sync relies on it.
+	noop := Entry{Index: n.log.lastIndex() + 1, Term: n.term}
+	n.mustStorage(n.cfg.Storage.Append([]Entry{noop}))
+	n.log.append(noop)
+
 	n.logger.Info("became leader", "term", n.term)
-	n.broadcastHeartbeatLocked(now) // tell everyone straight away
+	n.startReplicatorsLocked(n.term)
+	n.wakeAllLocked() // tell everyone straight away
+	n.maybeCommitLocked()
 }
 
 // HandleRequestVote answers a candidate.

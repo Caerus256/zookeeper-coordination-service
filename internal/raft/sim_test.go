@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -40,7 +42,11 @@ type simNetwork struct {
 	group          map[int]int // nodes only reach others in the same group
 	reliable       bool
 	longReordering bool
+	appendCalls    atomic.Int64 // every AppendEntries sent, delivered or not
 }
+
+// AppendCount is how many AppendEntries RPCs have been sent so far.
+func (n *simNetwork) AppendCount() int64 { return n.appendCalls.Load() }
 
 func newSimNetwork() *simNetwork {
 	return &simNetwork{nodes: map[int]*Node{}, disconnected: map[int]bool{}, group: map[int]int{}, reliable: true}
@@ -105,6 +111,7 @@ func (s *simTransport) RequestVote(ctx context.Context, to int, a *RequestVoteAr
 }
 
 func (s *simTransport) AppendEntries(ctx context.Context, to int, a *AppendEntriesArgs) (*AppendEntriesReply, error) {
+	s.net.appendCalls.Add(1)
 	// Copy the entries so the two nodes never share memory, like on a real network.
 	args, reply := *a, &AppendEntriesReply{}
 	args.Entries = cloneEntries(a.Entries)
@@ -173,6 +180,14 @@ type simCluster struct {
 	leaders    map[uint64]int // term -> the leader we saw in it
 	violations map[uint64]bool
 
+	// What each running node has applied, and the first data anyone applied
+	// at each index. Every node must apply the same thing at the same index.
+	applied     map[int]map[uint64][]byte
+	lastApplied map[int]uint64
+	committed   map[uint64][]byte
+	collectors  map[int]chan struct{} // closing one stops that node's collector
+	collected   map[int]chan struct{} // closed when the collector has stopped
+
 	stopMonitor  chan struct{}
 	monitorDone  chan struct{}
 	shutdownOnce sync.Once
@@ -184,6 +199,8 @@ func newSimCluster(t *testing.T, n int, reliable bool) *simCluster {
 		t: t, net: newSimNetwork(), n: n,
 		nodes: map[int]*Node{}, storage: map[int]*MemStorage{},
 		leaders: map[uint64]int{}, violations: map[uint64]bool{},
+		applied: map[int]map[uint64][]byte{}, lastApplied: map[int]uint64{}, committed: map[uint64][]byte{},
+		collectors: map[int]chan struct{}{}, collected: map[int]chan struct{}{},
 		stopMonitor: make(chan struct{}), monitorDone: make(chan struct{}),
 	}
 	c.net.SetReliable(reliable)
@@ -214,9 +231,14 @@ func (c *simCluster) start(id int) {
 	if err != nil {
 		c.t.Fatalf("starting node %d: %v", id, err)
 	}
+	quit, done := make(chan struct{}), make(chan struct{})
 	c.mu.Lock()
 	c.nodes[id] = node
+	// A restarted node applies its log again from the start.
+	c.applied[id], c.lastApplied[id] = map[uint64][]byte{}, 0
+	c.collectors[id], c.collected[id] = quit, done
 	c.mu.Unlock()
+	go c.collect(id, node, quit, done)
 	c.net.Register(id, node)
 	node.Start()
 }
@@ -224,13 +246,120 @@ func (c *simCluster) start(id int) {
 // Crash stops a node. Its storage is kept, like a disk surviving a crash.
 func (c *simCluster) Crash(id int) {
 	c.mu.Lock()
-	node := c.nodes[id]
+	node, quit, done := c.nodes[id], c.collectors[id], c.collected[id]
 	delete(c.nodes, id)
+	delete(c.collectors, id)
 	c.mu.Unlock()
 	c.net.Register(id, nil)
 	if node != nil {
 		node.Stop()
+		close(quit)
+		<-done
 	}
+}
+
+// collect reads one node's ApplyCh and checks what it applies.
+func (c *simCluster) collect(id int, node *Node, quit, done chan struct{}) {
+	defer close(done)
+	for {
+		select {
+		case <-quit:
+			return
+		case m := <-node.ApplyCh():
+			c.recordApply(id, m)
+		}
+	}
+}
+
+func (c *simCluster) recordApply(id int, m ApplyMsg) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m.Index != c.lastApplied[id]+1 {
+		c.t.Errorf("node %d applied index %d right after %d", id, m.Index, c.lastApplied[id])
+	}
+	c.lastApplied[id] = m.Index
+	c.applied[id][m.Index] = m.Data
+	if first, ok := c.committed[m.Index]; !ok {
+		c.committed[m.Index] = m.Data
+	} else if !sameData(first, m.Data) {
+		c.t.Errorf("index %d applied as %q somewhere but as %q on node %d", m.Index, first, m.Data, id)
+	}
+}
+
+// sameData compares entry data, where nil (a leader's no-op) is not the
+// same as an empty command.
+func sameData(a, b []byte) bool {
+	return (a == nil) == (b == nil) && string(a) == string(b)
+}
+
+// NCommitted returns how many running nodes have applied index, and what.
+func (c *simCluster) NCommitted(index uint64) (int, []byte) {
+	c.t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	count, data := 0, []byte(nil)
+	for id := range c.nodes {
+		d, ok := c.applied[id][index]
+		if !ok {
+			continue
+		}
+		if count > 0 && !sameData(d, data) {
+			c.t.Fatalf("index %d: nodes applied %q and %q", index, data, d)
+		}
+		count, data = count+1, d
+	}
+	return count, data
+}
+
+// everApplied reports whether any node ever applied data, at any index.
+func (c *simCluster) everApplied(data []byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, d := range c.committed {
+		if sameData(d, data) {
+			return true
+		}
+	}
+	return false
+}
+
+// One proposes data on whichever connected node takes it and waits until at
+// least expected nodes have applied it. If that doesn't happen within 2s it
+// tries again (the node may not really have been the leader), and it gives
+// up after 10s.
+func (c *simCluster) One(data []byte, expected int) uint64 {
+	c.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	next := 0
+	for time.Now().Before(deadline) {
+		nodes := c.connected()
+		ids := slices.Sorted(func(yield func(int) bool) {
+			for id := range nodes {
+				if !yield(id) {
+					return
+				}
+			}
+		})
+		var index uint64
+		for i := range ids {
+			id := ids[(next+i)%len(ids)]
+			if idx, _, err := nodes[id].Propose(data); err == nil {
+				index, next = idx, (next+i+1)%len(ids)
+				break
+			}
+		}
+		if index == 0 {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+			if n, d := c.NCommitted(index); n >= expected && sameData(d, data) {
+				return index
+			}
+		}
+	}
+	c.t.Fatalf("One(%q): no agreement within 10s", data)
+	return 0
 }
 
 // Restart crashes a node if it's running and starts it again from its storage.

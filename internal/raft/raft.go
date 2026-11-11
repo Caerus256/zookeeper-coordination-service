@@ -108,12 +108,19 @@ type Node struct {
 	leaderCommit      uint64
 	lastLeaderContact time.Time
 	electionDeadline  time.Time
-	lastHeartbeat     time.Time
 	lastAck           map[int]time.Time // leader only: last reply from each peer
 	quorumActive      bool
 	stopped           bool
 
+	// Leader only, reset every time we win an election.
+	nextIndex  map[int]uint64        // next entry to send each peer
+	matchIndex map[int]uint64        // highest entry known to be on each peer
+	lastSent   map[int]time.Time     // when we last sent each peer anything
+	wake       map[int]chan struct{} // nudges each peer's replicator
+	leaderQuit chan struct{}         // closed when we stop being leader
+
 	applyCh   chan ApplyMsg
+	applyWake chan struct{} // nudges the applier when commitIndex moves
 	ctx       context.Context
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
@@ -139,17 +146,18 @@ func New(cfg Config) (*Node, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &Node{
-		cfg:      cfg,
-		others:   slices.DeleteFunc(slices.Clone(cfg.Peers), func(p int) bool { return p == cfg.ID }),
-		logger:   logger.With("node", cfg.ID),
-		tick:     tick,
-		term:     hs.Term,
-		votedFor: hs.VotedFor,
-		log:      newRaftLog(entries),
-		role:     Follower,
-		applyCh:  make(chan ApplyMsg, 256),
-		ctx:      ctx,
-		cancel:   cancel,
+		cfg:       cfg,
+		others:    slices.DeleteFunc(slices.Clone(cfg.Peers), func(p int) bool { return p == cfg.ID }),
+		logger:    logger.With("node", cfg.ID),
+		tick:      tick,
+		term:      hs.Term,
+		votedFor:  hs.VotedFor,
+		log:       newRaftLog(entries),
+		role:      Follower,
+		applyCh:   make(chan ApplyMsg, 256),
+		applyWake: make(chan struct{}, 1),
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 	n.resetElectionTimerLocked(time.Now())
 	return n, nil
@@ -164,8 +172,9 @@ func (n *Node) Start() {
 			return
 		}
 		n.resetElectionTimerLocked(time.Now())
-		n.wg.Add(1)
+		n.wg.Add(2)
 		go n.run()
+		go n.applier()
 	})
 }
 
@@ -201,8 +210,8 @@ func (n *Node) Status() Status {
 }
 
 // Propose appends data to the log if we're the leader and returns where it
-// went. Getting it committed is a separate step; the caller learns about
-// that from ApplyCh.
+// went. The entry is on disk before it counts towards a majority. Whether it
+// commits is reported later, through ApplyCh.
 func (n *Node) Propose(data []byte) (index, term uint64, err error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -214,6 +223,8 @@ func (n *Node) Propose(data []byte) (index, term uint64, err error) {
 		return 0, 0, fmt.Errorf("raft: saving entry: %w", err)
 	}
 	n.log.append(e)
+	n.wakeAllLocked()
+	n.maybeCommitLocked() // a one-node cluster commits straight away
 	return e.Index, e.Term, nil
 }
 
@@ -239,8 +250,15 @@ func (n *Node) onTick(now time.Time) {
 	defer n.mu.Unlock()
 	if n.role == Leader {
 		n.checkQuorumLocked(now)
-		if n.role == Leader && now.Sub(n.lastHeartbeat) >= n.cfg.HeartbeatInterval {
-			n.broadcastHeartbeatLocked(now)
+		if n.role != Leader {
+			return
+		}
+		// Only peers we haven't sent anything to lately need a heartbeat;
+		// an AppendEntries with entries counts as one.
+		for _, p := range n.others {
+			if now.Sub(n.lastSent[p]) >= n.cfg.HeartbeatInterval {
+				n.wakeLocked(p)
+			}
 		}
 		return
 	}
@@ -249,8 +267,8 @@ func (n *Node) onTick(now time.Time) {
 	}
 }
 
-// HandleAppendEntries answers a leader's AppendEntries. For now it's only
-// the heartbeat part; entries are handled once replication is added.
+// HandleAppendEntries answers a leader's AppendEntries: heartbeats, new
+// entries, and news about what's committed.
 func (n *Node) HandleAppendEntries(a *AppendEntriesArgs, r *AppendEntriesReply) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -270,34 +288,7 @@ func (n *Node) HandleAppendEntries(a *AppendEntriesArgs, r *AppendEntriesReply) 
 	// Raft paper 5.2: hearing from the current leader resets the timer.
 	n.resetElectionTimerLocked(now)
 	r.Term = n.term
-	r.Success = true
-}
-
-func (n *Node) broadcastHeartbeatLocked(now time.Time) {
-	n.lastHeartbeat = now
-	term := n.term
-	args := AppendEntriesArgs{
-		Term: term, LeaderID: n.cfg.ID,
-		PrevLogIndex: n.log.lastIndex(), PrevLogTerm: n.log.lastTerm(),
-		LeaderCommit: n.commitIndex,
-	}
-	for _, p := range n.others {
-		n.goRPCLocked(func(ctx context.Context) {
-			reply, err := n.cfg.Transport.AppendEntries(ctx, p, &args)
-			if err != nil {
-				return
-			}
-			n.mu.Lock()
-			defer n.mu.Unlock()
-			if reply.Term > n.term {
-				n.becomeFollowerLocked(reply.Term) // Raft paper 5.1
-				return
-			}
-			if n.role == Leader && n.term == term {
-				n.lastAck[p] = time.Now()
-			}
-		})
-	}
+	r.Success = n.handleEntriesLocked(a, r)
 }
 
 // checkQuorumLocked steps the leader down if a majority hasn't answered for
@@ -329,6 +320,7 @@ func (n *Node) becomeFollowerLocked(term uint64) {
 		n.logger.Info("now a follower", "term", n.term, "was", n.role)
 		if n.role == Leader {
 			n.leaderID = 0
+			close(n.leaderQuit) // stops this leadership's replicators
 		}
 		n.role = Follower
 		n.resetElectionTimerLocked(time.Now())
