@@ -326,7 +326,7 @@ func TestMemStorage(t *testing.T)                // append, truncate, append aga
 
 This task covers the election, heartbeat-only AppendEntries, `MemStorage` and `sim_test.go`.
 
-- [ ] Done: `go test -race -count=20 ./internal/raft/` passes (the whole package, since `-run Election` would skip two of the tests)
+- [x] Done (Nov 5): `go test -race -count=20 ./internal/raft/` passes (the whole package, since `-run Election` would skip two of the tests)
 
 ### Task 6: Raft log replication, commit and apply
 
@@ -356,7 +356,7 @@ func TestRPCCount(t *testing.T)          // 10 sequential commits use < 3×(10+1
 
 Use one replication goroutine per peer.
 
-- [ ] Done: `go test -race -count=20 ./internal/raft/` passes
+- [x] Done (Nov 12): `go test -race -count=20 ./internal/raft/` passes. Two extra tests: `TestUnreliableAgree` (20 concurrent commits on a lossy 5-node network) and direct tests of the follower rules (`TestNoCommitByCountForOldTerm`, `TestAppendTruncatesOnlyOnConflict`, `TestAppendConflictHints`, `TestFollowerCommitCappedByNewEntries`). A peer only gets a separate heartbeat if nothing was sent to it for 50 ms, and a commit is pushed to followers at once instead of waiting for the next heartbeat.
 
 ### Task 7: Raft on disk (WAL), crash and restart, stress tests
 
@@ -512,9 +512,7 @@ func TestRestartedServerDoesNotServeUntilCaughtUp(t *testing.T) // RF-5: Kill(3)
 func TestNoMajorityNoWrites(t *testing.T)             // Kill 2 of 3 → write returns ErrNotReady/deadline; survivor Info.Serving false within 1s; Restart one → writes succeed
 ```
 
-- [ ] Done: `go test -race -count=3 ./internal/server/` passes
-
-Status (Nov 11): the code is in (`peer_service.go`, `serving.go`, forwarding in `propose.go`, touch forwarding in `tracker.go`, `cluster.NewInProcess` for any n). The tests are written but need Raft log replication (Task 6), so `cluster_test.go`, `peer_multiserver_test.go` and the n=3 client tests sit behind the `multiserver` build tag: `go test -race -tags multiserver ./internal/server/ ./client/`. When Task 6 is merged, delete the `//go:build multiserver` lines and `client/sizes_single_test.go`.
+- [x] Done (Nov 12): `go test -race -count=3 ./internal/server/` passes on real Raft. The code went in on Nov 11; the tests waited for Task 6 behind a `multiserver` build tag, which is gone now, so they run in `make check`.
 
 ### Task 12: Client library basics (`client`)
 
@@ -561,7 +559,7 @@ func TestCloseRemovesEphemerals(t *testing.T) // Close() → other client sees e
 func TestAbandonExpires(t *testing.T)        // Abandon() → other client sees ephemeral gone within timeout+1s
 ```
 
-- [x] Done (Nov 11): `go test -race ./client/` passes with n=1; n=3 runs under `-tags multiserver` once Task 6 lands. Ops already retry on `ErrNotReady` with the same seq (50 ms to 1 s backoff); reconnecting is still Task 13.
+- [x] Done (Nov 11): `go test -race ./client/` passes with n=1 and n=3. Ops already retry on `ErrNotReady` with the same seq (50 ms to 1 s backoff); reconnecting is still Task 13.
 
 ### Task 13: Client reconnects, retries and watch re-registration
 

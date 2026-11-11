@@ -4,7 +4,7 @@ Our project for the Distributed Systems course (Project 34), by Team 17: Maram C
 
 We're building a small ZooKeeper-like service in Go. It runs on 3 to 5 servers that agree on every write through our own Raft implementation. On top of that there are sessions, ephemeral and sequential nodes, one-shot watches, and lock and leader election recipes.
 
-So far we have the protocol types, the state machine (data tree, watches and sessions), Raft leader election, the server (connections, sessions with expiry through the log, forwarding and the serving rule), the peer transport and the client library, all with tests. A single server runs end to end on `DevLog`. Multi-server tests are written but wait for Raft log replication; run them with `go test -tags multiserver ./internal/server/ ./client/` once it lands.
+So far we have the protocol types, the state machine (data tree, watches and sessions), Raft (elections and log replication), the server (connections, sessions with expiry through the log, forwarding and the serving rule), the peer transport and the client library, all with tests. Three servers now run together on real Raft in the tests. The log still lives in memory until the on-disk log (Task 7) is done, and there are no binaries yet.
 
 ## Layout
 
