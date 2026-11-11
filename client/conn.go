@@ -136,13 +136,16 @@ func (c *Client) linkLost(l *link, err error) {
 		return
 	}
 	c.link = nil
-	if c.state == StateConnected {
+	if c.state == StateConnected && !c.closing {
 		c.setStateLocked(StateDisconnected)
 	}
 	c.failPendingLocked(ErrConnectionLoss)
+	closing := c.closing
 	c.mu.Unlock()
 	l.close()
-	c.log.Warn("connection lost", "server", l.addr, "err", err)
+	if !closing {
+		c.log.Warn("connection lost", "server", l.addr, "err", err)
+	}
 }
 
 // failPendingLocked answers every outstanding call with err. c.mu is held.

@@ -81,6 +81,7 @@ type Client struct {
 	pending       map[int32]*call
 	watches       map[watchKey][]*watch
 	frozenUntil   time.Time
+	closing       bool // Close has started: a dropped link is expected
 
 	expired     chan struct{}
 	expiredOnce sync.Once
@@ -234,6 +235,7 @@ func (c *Client) setStateLocked(s State) {
 func (c *Client) Close() error {
 	c.mu.Lock()
 	st := c.state
+	c.closing = true
 	c.mu.Unlock()
 	if st == StateClosed {
 		return nil
