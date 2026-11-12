@@ -3,10 +3,12 @@ package raft
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -176,7 +178,8 @@ type simCluster struct {
 
 	mu         sync.Mutex
 	nodes      map[int]*Node // running nodes
-	storage    map[int]*MemStorage
+	storage    map[int]Storage
+	diskDir    string         // set when nodes keep their log in real files
 	leaders    map[uint64]int // term -> the leader we saw in it
 	violations map[uint64]bool
 
@@ -194,10 +197,20 @@ type simCluster struct {
 }
 
 func newSimCluster(t *testing.T, n int, reliable bool) *simCluster {
+	return newSimClusterStorage(t, n, reliable, "")
+}
+
+// newSimClusterOnDisk keeps each node's log in a FileStorage under a temp
+// dir. A crash closes the file and a restart reads it back from disk.
+func newSimClusterOnDisk(t *testing.T, n int, reliable bool) *simCluster {
+	return newSimClusterStorage(t, n, reliable, t.TempDir())
+}
+
+func newSimClusterStorage(t *testing.T, n int, reliable bool, diskDir string) *simCluster {
 	t.Helper()
 	c := &simCluster{
 		t: t, net: newSimNetwork(), n: n,
-		nodes: map[int]*Node{}, storage: map[int]*MemStorage{},
+		nodes: map[int]*Node{}, storage: map[int]Storage{}, diskDir: diskDir,
 		leaders: map[uint64]int{}, violations: map[uint64]bool{},
 		applied: map[int]map[uint64][]byte{}, lastApplied: map[int]uint64{}, committed: map[uint64][]byte{},
 		collectors: map[int]chan struct{}{}, collected: map[int]chan struct{}{},
@@ -205,7 +218,9 @@ func newSimCluster(t *testing.T, n int, reliable bool) *simCluster {
 	}
 	c.net.SetReliable(reliable)
 	for id := 1; id <= n; id++ {
-		c.storage[id] = NewMemStorage()
+		if diskDir == "" {
+			c.storage[id] = NewMemStorage()
+		}
 		c.start(id)
 	}
 	go c.monitor()
@@ -222,6 +237,13 @@ func (c *simCluster) peers() []int {
 }
 
 func (c *simCluster) start(id int) {
+	if c.diskDir != "" {
+		st, err := OpenFileStorage(filepath.Join(c.diskDir, fmt.Sprint(id)), true)
+		if err != nil {
+			c.t.Fatalf("opening node %d's log: %v", id, err)
+		}
+		c.storage[id] = st
+	}
 	node, err := New(Config{
 		ID: id, Peers: c.peers(),
 		Transport: c.net.Transport(id), Storage: c.storage[id],
@@ -255,6 +277,9 @@ func (c *simCluster) Crash(id int) {
 		node.Stop()
 		close(quit)
 		<-done
+		if c.diskDir != "" {
+			c.storage[id].Close() // the OS closes the file when a process dies
+		}
 	}
 }
 
