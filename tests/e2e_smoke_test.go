@@ -108,6 +108,14 @@ func TestE2ECLI(t *testing.T) {
 	tu.Eq(t, run("get", "/greeting"), "hi there")
 	run("create", "/greeting/child", "x")
 	tu.Eq(t, run("ls", "/greeting"), "child")
+
+	// Conditional updates, with -v after the arguments as the help shows it.
+	tu.Eq(t, run("set", "/greeting", "from A", "-v", "1"), "version 2")
+	out, err := exec.Command(cliBin, "-servers", servers, "set", "/greeting", "from B", "-v", "1").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "version conflict") {
+		t.Fatalf("a set with a stale version should fail with a version conflict, got %v: %s", err, out)
+	}
+	tu.Eq(t, run("get", "/greeting"), "from A")
 	if info := run("info"); strings.Count(info, "\n") != 2 || !strings.Contains(info, "leader") {
 		t.Fatalf("info should list 3 servers including a leader, got:\n%s", info)
 	}

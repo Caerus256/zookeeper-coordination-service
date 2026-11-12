@@ -32,12 +32,29 @@ func (c *cli) data(cmd string, args []string) error {
 }
 
 // parse reads a command's own flags and checks how many arguments are left.
+// Flags may come before, between or after the arguments (the help shows
+// "set PATH DATA -v N"); everything after "--" is an argument.
 func parse(fs *flag.FlagSet, args []string, min, max int) ([]string, error) {
 	fs.SetOutput(new(strings.Builder)) // our own error message is enough
-	if err := fs.Parse(args); err != nil || fs.NArg() < min || fs.NArg() > max {
+	var rest []string
+	for len(args) > 0 {
+		if err := fs.Parse(args); err != nil {
+			return nil, errUsage
+		}
+		left := fs.Args()
+		if used := len(args) - len(left); used > 0 && args[used-1] == "--" {
+			rest = append(rest, left...) // the flag package ate a "--"
+			break
+		}
+		if len(left) == 0 {
+			break
+		}
+		rest, args = append(rest, left[0]), left[1:]
+	}
+	if len(rest) < min || len(rest) > max {
 		return nil, errUsage
 	}
-	return fs.Args(), nil
+	return rest, nil
 }
 
 func (c *cli) create(zk *client.Client, args []string) error {

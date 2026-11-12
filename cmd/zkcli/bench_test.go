@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"testing"
 	"time"
 
@@ -42,4 +43,27 @@ func TestAfterKill(t *testing.T) {
 	first, gap := afterKill(writes, at(25))
 	tu.Eq(t, first, 425*time.Millisecond) // started at 27, done at 450
 	tu.Eq(t, gap, 423*time.Millisecond)   // 27 to 450
+}
+
+// The usage text puts flags after the arguments (set PATH DATA -v N), so
+// parse has to accept them anywhere, not only before the first argument.
+func TestFlagsAfterArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"/config", "x", "-v", "3"},
+		{"-v", "3", "/config", "x"},
+		{"/config", "-v", "3", "x"},
+	} {
+		fs := flag.NewFlagSet("set", flag.ContinueOnError)
+		v := fs.Int("v", -1, "")
+		rest, err := parse(fs, args, 2, 2)
+		tu.NoErr(t, err)
+		tu.Eq(t, rest, []string{"/config", "x"})
+		tu.Eq(t, *v, 3)
+	}
+	// After "--" everything is an argument, so data may start with a dash.
+	fs := flag.NewFlagSet("set", flag.ContinueOnError)
+	fs.Int("v", -1, "")
+	rest, err := parse(fs, []string{"/n", "--", "-5", "-6"}, 3, 3)
+	tu.NoErr(t, err)
+	tu.Eq(t, rest, []string{"/n", "-5", "-6"})
 }

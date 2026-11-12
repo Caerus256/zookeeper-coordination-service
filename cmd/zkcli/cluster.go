@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Caerus256/zookeeper-coordination-service/internal/cluster"
@@ -23,10 +24,12 @@ func (c *cli) cluster(args []string) error {
 	fs := flag.NewFlagSet("cluster", flag.ContinueOnError)
 	dir := fs.String("dir", filepath.Join(home, ".zkdata"), "where the servers keep their data and logs")
 	bin := fs.String("bin", "", "path to zkserver (default: next to zkcli, then $PATH)")
-	rest, err := parse(fs, args, 1, 3)
-	if err != nil {
-		return err
+	// Stop at the subcommand name: its own flags (start -n 3) aren't ours.
+	fs.SetOutput(new(strings.Builder))
+	if err := fs.Parse(args); err != nil || fs.NArg() < 1 || fs.NArg() > 3 {
+		return errUsage
 	}
+	rest := fs.Args()
 
 	switch rest[0] {
 	case "start":
