@@ -12,11 +12,18 @@ Every write carries `(SessionID, Seq)`. The state machine applies a given seq at
 
 ## G3. A session's operations happen in order
 
-A session's operations take effect in the order the client library sends them. The server handles each connection's requests one at a time, in arrival order, and after a reconnect the client resends unanswered requests in their original order.
+What we promise, precisely:
+
+- On one connection, the server handles a session's requests one at a time, in the order they arrive. So they take effect in the order the client library sent them, and a read sees every earlier write from the same session.
+- Writes stay in order across reconnects too. A session has at most one write in flight, and a write that's retried after a reconnect keeps its sequence number. So each write takes effect exactly once, and in the order the writes were issued.
+- Code that waits for each call before making the next one (one goroutine, one call at a time) gets everything in order, reads included, even across reconnects.
+- What we don't promise: if several goroutines have calls in flight on the same client when the connection drops, each call retries on its own after the reconnect. Their order relative to each other isn't fixed, because they were concurrent in the first place.
 
 ## G4. Read-your-writes and monotonic reads, even across servers
 
-Every response carries the server's `lastApplied` zxid, and the client remembers the largest one it has seen as `lastZxid`. A server won't accept a connect or reconnect while its `lastApplied` is behind `lastZxid`. It waits up to `CatchUpWait` and then returns `ErrNotReady`. So a client never sees older state than it has already seen, even after switching to a different server.
+Every response carries the server's `lastApplied` zxid, and the client remembers the largest one it has seen as `lastZxid`. Right after connecting, `lastZxid` is the session id, because that's the log index of the session's own CreateSession. Watch events don't move `lastZxid`; only responses do.
+
+A server won't take a reconnecting session while its `lastApplied` is behind the client's `lastZxid` or behind the session id. It waits up to `CatchUpWait` and then returns `ErrNotReady`, and the client tries another server. So a client never sees older state than it has already seen, even after switching servers, and a server that's merely behind never calls a live session expired.
 
 ## G5. Plain reads are sequentially consistent, not linearizable
 

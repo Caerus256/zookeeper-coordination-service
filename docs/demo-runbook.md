@@ -12,6 +12,14 @@ Seven demos, one script each, in `scripts/`. Every script starts its own fresh 3
 
 If anything gets stuck: press Ctrl-C, then run `bin/zkcli cluster wipe` and start the script again. Every script starts from scratch, so nothing carries over.
 
+## A good order for the judges
+
+1. D1 (one server fails), then D7 (a second one fails). Together they show the higher term and a write going through after the first failure, the restarted server catching up, and then a lone server refusing to serve because acknowledging a write without a majority would be unsafe.
+2. D5 (lock handoff). Before killing the holder, ask the audience which waiter will wake up. It's the next one in line, and only that one.
+3. D6 (leader election), to point out there are two kinds of leader here: the Raft leader orders the writes, and the application leader is chosen using the service itself.
+4. The version check below (one minute).
+5. D3 and D4 if there's time, or when asked about sessions.
+
 ## D1. Leader crash (`demo-leader-crash.sh`, about 30 s)
 
 Shows: a server failing, and Raft electing a new leader.
@@ -87,6 +95,19 @@ Shows: what happens without a majority, and that the service comes back.
 4. We restart one server. A write works again, and `info` shows a leader.
 
 Say: two of three is the minimum (G9). The last server stops serving reads because it can't know whether it's missing writes (G5), so it doesn't serve stale data.
+
+## Bonus: two clients updating with the same version (about 1 min)
+
+Shows: versioned updates, which the failure demos only use in passing. Run it on any cluster, for example the one D1 leaves running.
+
+```sh
+bin/zkcli create /config "v0"
+bin/zkcli set /config "from A" -v 0     # prints: version 1
+bin/zkcli set /config "from B" -v 0     # fails: version conflict
+bin/zkcli get /config                   # from A
+```
+
+Say: both clients read version 0 and asked to write only if it's still version 0. The first one won. The second got `ErrBadVersion` instead of silently overwriting the first one's change, which is how you build a safe read-modify-write without a lock.
 
 ## If something goes wrong
 

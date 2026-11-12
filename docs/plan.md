@@ -838,6 +838,8 @@ We don't cut expiry through the log, the predecessor-watching recipes, demos D1 
 12. An old leader that's cut off could keep serving stale reads. CheckQuorum, the serving rule and closing client connections turn G5's best-effort bound into something we can test.
 13. Two tests would pass without testing anything unless the code gives them a way in. Socket buffers hide a stuck client, so the server has a `StallWriter` hook. RF-4 needs a client pause it can come back from, so the client has `Freeze(d)`.
 
+14. After everything was built, an outside review found three bugs, fixed with tests that failed first. A lagging server could call a new session expired (the client's `lastZxid` now starts at the session id, and a server waits until it has applied that far). A reconnect could lose a watch when one log entry fired several (`lastZxid` now moves only on responses). A failed Unlock or Resign couldn't be retried. It also made us state G3 more precisely, and trying its version-conflict demo found that `zkcli set PATH DATA -v N` didn't accept flags after the arguments. Details are in `docs/test-plan.md`.
+
 ### Risks
 
 | # | Risk | Likelihood / impact | What we're doing about it | When to act |
