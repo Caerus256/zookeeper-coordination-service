@@ -46,28 +46,52 @@ func (s *Server) propose(ctx context.Context, cmd *proto.Command) (state.Result,
 		if err != nil {
 			return state.Result{}, fmt.Errorf("server: encoding command: %w", err)
 		}
-		if _, _, err := s.cons.Propose(data); err != nil {
+		_, term, err := s.cons.Propose(data)
+		if err != nil {
 			return state.Result{}, errNotReady
 		}
+		st.Term = term
 	} else {
 		if err := s.forward(ctx, st.LeaderID, cmd); err != nil {
 			return state.Result{}, errNotReady
 		}
 	}
 
+	// If the term moves on, the leader we gave the entry to has lost its
+	// job, and the entry may have died with it. We stop waiting then rather
+	// than sitting out the whole ProposeTimeout. Giving up early is safe:
+	// if the entry did survive, the client's retry has the same seq and
+	// gets the first result back.
 	timer := time.NewTimer(s.cfg.ProposeTimeout)
 	defer timer.Stop()
-	select {
-	case res := <-ch:
-		return res, nil
-	case <-timer.C:
-		return state.Result{}, errNotReady
-	case <-ctx.Done():
-		return state.Result{}, errNotReady
-	case <-s.ctx.Done():
-		return state.Result{}, errNotReady
+	poll := time.NewTicker(termPoll)
+	defer poll.Stop()
+	for {
+		select {
+		case res := <-ch:
+			return res, nil
+		case <-poll.C:
+			if s.cons.Status().Term != st.Term {
+				// One last look, in case it was applied just now.
+				select {
+				case res := <-ch:
+					return res, nil
+				default:
+					return state.Result{}, errNotReady
+				}
+			}
+		case <-timer.C:
+			return state.Result{}, errNotReady
+		case <-ctx.Done():
+			return state.Result{}, errNotReady
+		case <-s.ctx.Done():
+			return state.Result{}, errNotReady
+		}
 	}
 }
+
+// termPoll is how often a waiting write checks whether the term changed.
+const termPoll = 20 * time.Millisecond
 
 // forward sends a command to the leader. Only the leader stamps TimeMs.
 func (s *Server) forward(ctx context.Context, leader int, cmd *proto.Command) error {
