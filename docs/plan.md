@@ -720,7 +720,12 @@ func TestNoLostWatchUnderFaults(t *testing.T)   // 3 watchers re-arm GetW /reg i
 
 If these find real violations, fix them before calling the task done.
 
-- [ ] Done: `make lin` passes 5 times
+- [x] Done (Nov 12): `make lin` passes 5 times.
+
+Notes from doing it:
+- `lin_model_test.go` also checks the model itself on hand-written histories: a legal one passes, and a stale read and a double-applied write are rejected.
+- In one run on 5 servers, Porcupine checked about 85,000 operations; the nemesis made 7 partitions, 5 or 6 kills and a few restarts in 30 s.
+- Planting a bug where the client's `Sync` does nothing made the history non-linearizable (caught). Planting "no duplicate check" was not caught, because the random faults rarely lose a reply right after a commit; `TestRetryAfterDroppedReplyCreatesOnce` covers that.
 
 ### Task 18: Latency and failover benchmarks
 
@@ -744,7 +749,12 @@ CSV columns: `n,trial,elect_ms,first_write_ms,unavail_ms`. With `-writer-on-lead
 
 First test: `TestPercentiles` in `cmd/zkcli/bench_test.go`, with samples of 1 to 100 µs giving p50 = 50, p95 = 95, p99 = 99 and max = 100 (nearest-rank).
 
-- [ ] Done: the test passes, and `zkcli bench latency` and `zkcli bench failover` have been run for N=3 and N=5, with the CSVs in `results/` and the table in `docs/results.md`
+- [x] Done (Nov 12): the tests pass, both benchmarks were run for N=3 and N=5 (plus 8 clients and `-writer-on-leader`), the CSVs are in `results/` and the tables in `docs/results.md`.
+
+Notes from doing it:
+- The benchmarks run their cluster in `DIR/bench`, so they never touch a demo cluster in `DIR`.
+- "First write after the kill" counts only writes that started after it. A trial run showed a write that was already in flight finishing 0 ms after the kill, which says nothing about recovery. `TestAfterKill` pins this.
+- `failover.csv` has an extra `writer_on_leader` column.
 
 ### Task 19: Docs and final checks
 
@@ -756,7 +766,7 @@ Files: write or finish `docs/architecture.md`, `docs/design-decisions.md` and `d
 - `requirements.md`: the final requirement-to-test table, with links to tests and demo scripts.
 - `README.md`: quick start (`make build`, `bin/zkcli cluster start -n 3`, `bin/zkcli ...`), the list of demos and a summary of the guarantees.
 
-- [ ] Done: docs written, the pre-demo checks from section 9 all pass, and `v1.0-demo` is tagged
+- [x] Done (Nov 12): docs written, the checks from section 9 pass, and `v1.0-demo` is tagged.
 
 ## 9. Checks
 
