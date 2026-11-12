@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Caerus256/zookeeper-coordination-service/internal/proto"
@@ -79,10 +80,11 @@ func (c *Client) reader(l *link) {
 			c.noteZxid(f.Resp.Zxid)
 			c.deliverResponse(f.Resp)
 		case f.Event != nil:
-			// Events don't move lastZxid, only responses do. One log entry can
-			// fire several watches, and if the connection drops between their
-			// events, counting the entry as seen would make SetWatches skip the
-			// rest. Any response with a higher zxid comes after all of them.
+			// An event moves seenZxid but not lastZxid. One log entry can fire
+			// several watches, and if the connection drops between their events,
+			// replaying SetWatches from this zxid would skip the rest. Any
+			// response with a higher zxid comes after all of them.
+			raise(&c.seenZxid, f.Event.Zxid)
 			if f.Event.Type == proto.EventSessionExpired {
 				c.expire()
 				return
@@ -122,10 +124,17 @@ const (
 	setWatchesXid = -2
 )
 
+// noteZxid records the zxid of a response, which counts for both views.
 func (c *Client) noteZxid(z int64) {
+	raise(&c.lastZxid, z)
+	raise(&c.seenZxid, z)
+}
+
+// raise sets v to z if z is bigger.
+func raise(v *atomic.Int64, z int64) {
 	for {
-		cur := c.lastZxid.Load()
-		if z <= cur || c.lastZxid.CompareAndSwap(cur, z) {
+		cur := v.Load()
+		if z <= cur || v.CompareAndSwap(cur, z) {
 			return
 		}
 	}
@@ -218,7 +227,7 @@ func (c *Client) tryResume(idx int) bool {
 	req := proto.ConnectRequest{
 		SessionID: c.sessionID.Load(),
 		TimeoutMs: int32(c.timeout / time.Millisecond),
-		LastZxid:  c.lastZxid.Load(),
+		LastZxid:  c.seenZxid.Load(), // everything we've seen, events included (G4)
 	}
 	l, resp, err := c.dial(ctx, addr, req)
 	if err != nil {

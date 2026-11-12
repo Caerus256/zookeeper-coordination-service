@@ -399,12 +399,17 @@ func TestConnectRemembersSessionIndex(t *testing.T) {
 	}
 }
 
-// One log entry can fire several watches. If the connection drops after the
-// first event, the client must not count that entry as seen, or SetWatches
-// on the next server would skip the watches it never heard about.
-func TestEventDoesNotMoveLastZxid(t *testing.T) {
+// The connection drops after the first of two events from one log entry.
+// Two different things follow from what the client has seen:
+//   - SetWatches must not count that entry as fully seen, or the next server
+//     would skip the watch whose event never arrived.
+//   - The reconnect must still ask for a server that has applied the entry:
+//     the app already knows something changed there, so a server behind it
+//     would show it the old value (G4).
+func TestEventCountsForReconnectButNotForSetWatches(t *testing.T) {
 	const changeZxid = 50
 	setWatches := make(chan proto.SetWatches, 1)
+	resumed := make(chan proto.ConnectRequest, 1)
 	first := fakeServer(t, func(codec *proto.Codec) {
 		if _, err := proto.Recv[proto.ConnectRequest](codec); err != nil {
 			return
@@ -421,9 +426,11 @@ func TestEventDoesNotMoveLastZxid(t *testing.T) {
 		codec.Send(&proto.ServerFrame{Event: &proto.WatchEvent{Type: proto.EventNodeChildrenChanged, Path: "/a", Zxid: changeZxid}})
 	})
 	second := fakeServer(t, func(codec *proto.Codec) {
-		if _, err := proto.Recv[proto.ConnectRequest](codec); err != nil {
+		req, err := proto.Recv[proto.ConnectRequest](codec)
+		if err != nil {
 			return
 		}
+		resumed <- *req
 		codec.Send(&proto.ConnectResponse{SessionID: 7, TimeoutMs: 5000})
 		for {
 			req, err := proto.Recv[proto.Request](codec)
@@ -444,6 +451,14 @@ func TestEventDoesNotMoveLastZxid(t *testing.T) {
 	tu.NoErr(t, err)
 	tu.Eq(t, recvEvent(t, chA, 5*time.Second).Path, "/a")
 
+	select {
+	case req := <-resumed:
+		if req.LastZxid < changeZxid {
+			t.Fatalf("reconnect asked for LastZxid %d, but the client already saw a change at %d", req.LastZxid, changeZxid)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the client never reconnected")
+	}
 	select {
 	case sw := <-setWatches:
 		tu.Eq(t, sw.Child, []string{"/b"})

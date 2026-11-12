@@ -69,10 +69,18 @@ type Client struct {
 
 	sessionID atomic.Int64
 	timeout   time.Duration // negotiated session timeout
-	lastZxid  atomic.Int64
-	seq       atomic.Int64
-	xid       atomic.Int32
-	writeMu   sync.Mutex
+	// Two views of how far we've read, which differ only while a log entry's
+	// watch events are still arriving:
+	//   lastZxid: the highest zxid in a response. Every event of every entry
+	//     up to here has been delivered, so SetWatches can replay from it.
+	//   seenZxid: the highest zxid in a response or an event. The app may
+	//     already know about a change this far, so a reconnect must find a
+	//     server that has applied it (G4).
+	lastZxid atomic.Int64
+	seenZxid atomic.Int64
+	seq      atomic.Int64
+	xid      atomic.Int32
+	writeMu  sync.Mutex
 
 	mu            sync.Mutex
 	state         State
