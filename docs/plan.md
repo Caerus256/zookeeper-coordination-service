@@ -690,7 +690,13 @@ func TestE2EPausedLeader(t *testing.T)     // Pause(leader) 3s (SIGSTOP), Resume
 
 Fix whatever bugs these turn up.
 
-- [ ] Done: `make e2e` passes 3 times in a row, and every script exits 0 with `DEMO_AUTO=1`
+- [x] Done (Nov 12): `make e2e` passes 3 times in a row, and every script exits 0 with `DEMO_AUTO=1`.
+
+Notes from doing it:
+- `TestE2EPausedLeader` isn't written, since `pause`/`resume` are on the cut list.
+- The scripts share `scripts/lib.sh`. They run with `set -e` and every wait has a time limit, so a demo that doesn't do what it should fails the rehearsal instead of hanging.
+- Measured in the e2e tests: writes through a follower paused for about 0.3 s when the leader was killed, and with a 2 s session timeout the lock and election handoffs took about 2.2 s.
+- Planting bugs (client never reconnects, server never expires sessions) made D4 and D3 fail, so these tests do check the real behaviour.
 
 ### Task 17: Consistency checks (stretch goal)
 
