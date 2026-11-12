@@ -385,7 +385,14 @@ func TestChurn(t *testing.T)               // 5 nodes, clients proposing while n
 
 `simCluster` needs an option to use `FileStorage`.
 
-- [ ] Done: `make stress` passes 50 out of 50. This is the Raft check from section 7.
+- [x] Done (Nov 12): `make stress` passes 50 out of 50 (the Raft check from section 7).
+
+Notes from doing it:
+- Entry records carry one more byte than listed above, saying whether there is data at all, so a leader's no-op (nil data) doesn't come back as an empty command.
+- `newSimClusterOnDisk` runs the simulator on `FileStorage`: a crash closes the file and a restart reads it back.
+- `TestChurn` keeps at most two nodes broken at a time. With no limit, most nodes end up down and nothing can commit, which made the test fail 3 times in 10 for no real reason.
+- Extra tests: `TestWALEmptyDir`, `TestPersistFollowerRestarts`, and in the server `TestRestartKeepsDataOnDisk` (a one-node server restarts from its data dir and still has its data) and `TestNewNeedsDataDirForRaft`.
+- Planting bugs showed that the stress tests do not reliably catch "commit an old-term entry by counting" or "truncate on every AppendEntries"; those two are caught by `TestNoCommitByCountForOldTerm` and `TestAppendTruncatesOnlyOnConflict` from Task 6, so keep those tests.
 
 ### Task 8: Peer transport over TCP (`internal/server/peer.go`)
 
@@ -487,7 +494,7 @@ Raft integration, forwarding to the leader, the serving rule, and the in-process
 Files: add `internal/server/peer_service.go` and `serving.go`, change `server.go`, `propose.go` and `tracker.go`, and extend `internal/cluster/inprocess.go` to n>1 with real Raft, Kill, Restart and Partition. Tests in `internal/server/cluster_test.go`, in the external package `server_test` so they can import `client` and `internal/cluster` without an import cycle.
 
 What changes:
-- `server.New` builds a `raft.Node` with `OpenFileStorage(DataDir, Fsync)` and a peer transport, unless `cfg.Consensus` is set. `Config.Storage` (added in Task 11) overrides the storage: the in-process cluster passes one `MemStorage` per id so a restarted server keeps its log. Until Task 7 lands, `openStorage` in `server.go` returns a `MemStorage` and has to be switched to `OpenFileStorage`.
+- `server.New` builds a `raft.Node` with `OpenFileStorage(DataDir, Fsync)` and a peer transport, unless `cfg.Consensus` is set. `Config.Storage` (added in Task 11) overrides the storage: the in-process cluster passes one `MemStorage` per id so a restarted server keeps its log. `openStorage` opens a `FileStorage` in `DataDir`, and refuses an empty `DataDir`.
 - `PeerService` gets two methods: `Forward(a *ForwardArgs, r *ForwardReply) error` (`ForwardArgs{Cmd proto.Command}`, `ForwardReply{Index, Term uint64; NotLeader bool}`; the leader fills in `TimeMs`) and `Touch(a *TouchArgs, r *TouchReply) error` (`TouchArgs{IDs []int64}`).
 - On a follower, `propose` calls `Peer.Forward` on `Status().LeaderID`. If there's no leader, or the reply says `NotLeader`, it returns `ErrNotReady` right away.
 - The serving rule:
