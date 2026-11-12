@@ -10,6 +10,10 @@ import (
 // ConnectRequest.
 const handshakeWait = 10 * time.Second
 
+// testHookBeforeAttach runs when a resumed session has been found but its
+// connection isn't attached yet. A test uses it to land an expiry there.
+var testHookBeforeAttach func()
+
 // handshake reads the ConnectRequest and answers it. It returns false if the
 // connection should be dropped. New sessions go through the log; resumed
 // ones must exist, and the server must have caught up with everything the
@@ -61,10 +65,21 @@ func (c *conn) handshake() bool {
 			return reply(proto.ConnectResponse{Err: proto.ErrSessionExpired})
 		}
 		sessionID = req.SessionID
+		if testHookBeforeAttach != nil {
+			testHookBeforeAttach()
+		}
 	}
 
 	c.sessionID.Store(sessionID)
 	s.tracker.attach(sessionID, c)
+	// The session may have been closed between the check above and attach.
+	// Then the apply loop found no connection to tell, so we check again.
+	// This catches it because the apply loop removes the session from the
+	// FSM before it looks for the session's connection (G8).
+	if req.SessionID != 0 && !s.fsm.HasSession(sessionID) {
+		s.tracker.detach(c)
+		return reply(proto.ConnectResponse{Err: proto.ErrSessionExpired})
+	}
 	return reply(proto.ConnectResponse{
 		SessionID: sessionID,
 		TimeoutMs: int32(timeout / time.Millisecond),

@@ -153,3 +153,39 @@ func TestDroppedResponseRetrySafe(t *testing.T) {
 	tu.Eq(t, resp.Path, "/q/n-0000000000")
 	tu.Eq(t, r.children("/q", false).Children, []string{"n-0000000000"})
 }
+
+// RF-4: if the session expires after the handshake has found it but before
+// the connection is attached, the apply loop has no connection to tell.
+// The resume must still answer "expired" instead of leaving the client
+// connected to a session that's gone.
+func TestResumeRacingExpiryAnswersExpired(t *testing.T) {
+	s := startServer(t, nil)
+	c := newSession(t, s.ClientAddr(), testTimeoutMs)
+	c.mustCreate("/e", nil, proto.ModeEphemeral)
+	id := c.SessionID
+	c.close() // the client goes away without closing its session
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	testHookBeforeAttach = func() { close(entered); <-release }
+	t.Cleanup(func() { testHookBeforeAttach = nil })
+
+	r := dialRaw(t, s.ClientAddr())
+	answer := make(chan proto.ErrCode, 1)
+	go func() {
+		if err := r.codec.Send(&proto.ConnectRequest{SessionID: id, TimeoutMs: testTimeoutMs}); err != nil {
+			answer <- proto.ErrNotReady
+			return
+		}
+		resp, err := proto.Recv[proto.ConnectResponse](r.codec)
+		if err != nil {
+			answer <- proto.ErrNotReady
+			return
+		}
+		answer <- resp.Err
+	}()
+
+	<-entered
+	tu.Eventually(t, 5*time.Second, func() bool { return !s.fsm.HasSession(id) }, "session expired")
+	close(release)
+	tu.Eq(t, <-answer, proto.ErrSessionExpired)
+}
