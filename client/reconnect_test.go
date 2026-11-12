@@ -469,3 +469,93 @@ func TestEventCountsForReconnectButNotForSetWatches(t *testing.T) {
 		t.Fatal("the client never re-registered its watches")
 	}
 }
+
+// fakeServers accepts one connection per script, in order, and then stops
+// listening so later dials fail straight away.
+func fakeServers(t *testing.T, scripts ...func(codec *proto.Codec)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	tu.NoErr(t, err)
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		defer ln.Close()
+		for _, script := range scripts {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer nc.Close()
+				script(proto.NewCodec(nc))
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// A server takes the session back but then can't register the watches (it
+// lost the leader for a moment and says ErrNotReady). The reconnect isn't
+// done until SetWatches succeeds: the client has to try again, and the
+// watch must fire before a read can show it the new value (G7).
+func TestReconnectNeedsSetWatchesAck(t *testing.T) {
+	first := fakeServers(t, func(codec *proto.Codec) {
+		if _, err := proto.Recv[proto.ConnectRequest](codec); err != nil {
+			return
+		}
+		codec.Send(&proto.ConnectResponse{SessionID: 7, TimeoutMs: 5000})
+		req, err := proto.Recv[proto.Request](codec) // GetW /x
+		if err != nil {
+			return
+		}
+		codec.Send(&proto.ServerFrame{Resp: &proto.Response{Xid: req.Xid, Zxid: 10, Data: []byte("old")}})
+	})
+	// serve answers reads with the new value, and SetWatches with fail, or
+	// with the missed event and OK.
+	serve := func(fail bool) func(codec *proto.Codec) {
+		return func(codec *proto.Codec) {
+			if _, err := proto.Recv[proto.ConnectRequest](codec); err != nil {
+				return
+			}
+			codec.Send(&proto.ConnectResponse{SessionID: 7, TimeoutMs: 5000})
+			for {
+				req, err := proto.Recv[proto.Request](codec)
+				if err != nil {
+					return
+				}
+				resp := &proto.Response{Xid: req.Xid, Zxid: 20}
+				switch {
+				case req.Op == proto.OpSetWatches && fail:
+					resp.Err = proto.ErrNotReady
+				case req.Op == proto.OpSetWatches:
+					codec.Send(&proto.ServerFrame{Event: &proto.WatchEvent{Type: proto.EventNodeDataChanged, Path: "/x", Zxid: 20}})
+				case req.Op == proto.OpGetData:
+					resp.Data = []byte("new")
+				}
+				codec.Send(&proto.ServerFrame{Resp: resp})
+			}
+		}
+	}
+	second := fakeServers(t, serve(true), serve(false))
+
+	c := connectTo(t, []string{first, second}, client.WithFixedOrder())
+	_, _, ch, err := c.GetW(ctxT(t), "/x")
+	tu.NoErr(t, err)
+
+	ctx, cancel := context.WithTimeout(ctxT(t), 10*time.Second)
+	defer cancel()
+	for {
+		data, _, err := c.Get(ctx, "/x")
+		if err == nil && string(data) == "new" {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("the client never got the new value")
+		}
+	}
+	select {
+	case ev := <-ch:
+		tu.Eq(t, ev.Type, proto.EventNodeDataChanged)
+	default:
+		t.Fatal("the client read the new value, but its watch never fired: SetWatches failed and the client carried on")
+	}
+}

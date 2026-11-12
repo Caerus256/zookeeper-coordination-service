@@ -80,18 +80,27 @@ func (c *Client) reader(l *link) {
 			c.noteZxid(f.Resp.Zxid)
 			c.deliverResponse(f.Resp)
 		case f.Event != nil:
-			// An event moves seenZxid but not lastZxid. One log entry can fire
-			// several watches, and if the connection drops between their events,
-			// replaying SetWatches from this zxid would skip the rest. Any
-			// response with a higher zxid comes after all of them.
-			raise(&c.seenZxid, f.Event.Zxid)
-			if f.Event.Type == proto.EventSessionExpired {
-				c.expire()
+			if !c.handleEvent(f.Event) {
 				return
 			}
-			c.fireWatch(*f.Event)
 		}
 	}
+}
+
+// handleEvent fires the watches an event is for. It returns false if the
+// event says the session expired.
+func (c *Client) handleEvent(ev *proto.WatchEvent) bool {
+	// An event moves seenZxid but not lastZxid. One log entry can fire
+	// several watches, and if the connection drops between their events,
+	// replaying SetWatches from this zxid would skip the rest. Any response
+	// with a higher zxid comes after all of them.
+	raise(&c.seenZxid, ev.Zxid)
+	if ev.Type == proto.EventSessionExpired {
+		c.expire()
+		return false
+	}
+	c.fireWatch(*ev)
+	return true
 }
 
 // pinger keeps the session alive while the client is idle.
@@ -117,8 +126,9 @@ func (c *Client) pinger(l *link) {
 	}
 }
 
-// pingXid marks pings and setWatchesXid the SetWatches sent while
-// reconnecting. Nobody waits for their responses.
+// pingXid marks pings, whose responses nobody waits for, and
+// setWatchesXid the SetWatches sent while reconnecting, which
+// restoreWatches reads itself.
 const (
 	pingXid       = -1
 	setWatchesXid = -2
@@ -250,9 +260,10 @@ func (c *Client) tryResume(idx int) bool {
 	sw := c.setWatchesLocked()
 	c.mu.Unlock()
 	if sw != nil {
-		if err := l.codec.Send(&proto.Request{Xid: setWatchesXid, Op: proto.OpSetWatches, SetWatches: sw}); err != nil {
+		ok, done := c.restoreWatches(l, sw)
+		if !ok {
 			l.close()
-			return false
+			return done
 		}
 	}
 	c.mu.Lock()
@@ -262,6 +273,43 @@ func (c *Client) tryResume(idx int) bool {
 		c.log.Info("reconnected", "server", addr, "session", c.sessionID.Load())
 	}
 	return true
+}
+
+// restoreWatches sends SetWatches on a new connection and waits for the
+// answer. The reconnect only counts once the server has said OK: a server
+// that took the session but then lost its leader answers ErrNotReady, and
+// if we carried on, our watches would never fire there. In that case we try
+// another server, and since a failed SetWatches doesn't move lastZxid, the
+// next one replays from the same place.
+//
+// Events for changes we missed arrive before the answer and are handled as
+// usual. ok is false if the connection can't be used. done is true when
+// there's nothing left to try, because the session expired.
+func (c *Client) restoreWatches(l *link, sw *proto.SetWatches) (ok, done bool) {
+	if err := l.codec.Send(&proto.Request{Xid: setWatchesXid, Op: proto.OpSetWatches, SetWatches: sw}); err != nil {
+		return false, false
+	}
+	l.nc.SetReadDeadline(time.Now().Add(2 * c.timeout / 3))
+	defer l.nc.SetReadDeadline(time.Time{})
+	for {
+		f, err := proto.Recv[proto.ServerFrame](l.codec)
+		if err != nil {
+			return false, false
+		}
+		switch {
+		case f.Event != nil:
+			if !c.handleEvent(f.Event) {
+				return false, true
+			}
+		case f.Resp != nil && f.Resp.Xid == setWatchesXid:
+			if f.Resp.Err != proto.OK {
+				c.log.Warn("server couldn't restore watches", "server", l.addr, "err", f.Resp.Err)
+				return false, false
+			}
+			c.noteZxid(f.Resp.Zxid)
+			return true, false
+		}
+	}
 }
 
 // waitConnected blocks until the client is connected again, or it can't be.
