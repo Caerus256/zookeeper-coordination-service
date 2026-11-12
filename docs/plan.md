@@ -661,7 +661,13 @@ func TestE2EStartKillRestart(t *testing.T) // TestMain builds binaries into t.Te
                                            // Restart(killed) → WaitConverged ≤ 10s; Info on all 3: equal LastApplied and Digest
 ```
 
-- [ ] Done: `make build && make e2e` passes
+- [x] Done (Nov 12): `make build && make e2e` passes.
+
+Notes from doing it:
+- `pause` and `resume` aren't built, as item 3 of the cut list says.
+- Signals and keeping servers running after the terminal closes are in `procs_unix.go`; `procs_other.go` is a best-effort fallback so the code still builds on Windows (use WSL for the demos).
+- `cluster wipe` only deletes `cluster.json` and the numbered server folders, and refuses a folder without a cluster, so a wrong `-dir` can't delete anything else.
+- Extra test: `TestE2ECLI` runs the real `zkcli` against a real cluster (create, set, get, ls, info).
 
 ### Task 16: E2E failure tests, demo scripts and the runbook
 
