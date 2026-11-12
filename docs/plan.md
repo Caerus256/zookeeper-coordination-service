@@ -632,7 +632,12 @@ func TestElectionFailover(t *testing.T)        // leader Abandon() → exactly o
 func TestResignHandsOver(t *testing.T)         // Resign → next candidate leads ≤ 500ms
 ```
 
-- [ ] Done: `go test -race -count=3 ./recipes/` passes
+- [x] Done (Nov 12): `go test -race -count=3 ./recipes/` passes.
+
+Notes from doing it:
+- `waitTurn` also has `testHookWoken`, which `TestNoHerdEffect` uses to count how many waiters one Unlock wakes.
+- `TestPredecessorVanishesBeforeWatch` keeps both clients on one server. Across servers, `ExistsW` may still see the deleted node (reads are local, G5) and then get woken by the delete event, so the "already gone" path never runs; planting a bug there showed the test passing anyway.
+- Extra tests: `TestSeqOf`, `TestWaitTurnOwnNodeGone` and `TestLostClosesOnExpiry`.
 
 ### Task 15: Binaries, real-process cluster and an e2e smoke test
 
