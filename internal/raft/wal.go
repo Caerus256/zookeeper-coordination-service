@@ -129,7 +129,12 @@ func (s *FileStorage) replay(p []byte) error {
 		if p[17] == 1 {
 			e.Data = append([]byte{}, p[18:]...)
 		}
-		s.mem.TruncateFrom(e.Index) // an entry replaces anything at or after its index
+		// An entry replaces anything at or after its index. Only truncate when
+		// there is something to replace, since TruncateFrom scans the whole
+		// log and doing that for every record made loading quadratic.
+		if n := len(s.mem.entries); n > 0 && s.mem.entries[n-1].Index >= e.Index {
+			s.mem.TruncateFrom(e.Index)
+		}
 		s.mem.entries = append(s.mem.entries, e)
 	case recTruncate:
 		if len(p) != 9 {

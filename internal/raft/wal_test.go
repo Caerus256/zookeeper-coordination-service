@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	tu "github.com/Caerus256/zookeeper-coordination-service/internal/testutil"
 )
@@ -92,4 +93,32 @@ func TestWALCorruptCRC(t *testing.T) {
 
 	_, entries, _ := openWAL(t, dir).LoadState()
 	tu.Eq(t, entries, []Entry{entry(1, 1), entry(2, 1)})
+}
+
+// Loading used to scan the whole log for every record, so a long log took
+// tens of seconds to open (100,000 entries took about 23 s).
+func TestWALLoadIsNotQuadratic(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := OpenFileStorage(dir, false)
+	tu.NoErr(t, err)
+	const n = 50000
+	batch := make([]Entry, 0, 1000)
+	for i := uint64(1); i <= n; i++ {
+		batch = append(batch, Entry{Index: i, Term: 1, Data: []byte("x")})
+		if len(batch) == cap(batch) {
+			tu.NoErr(t, fs.Append(batch))
+			batch = batch[:0]
+		}
+	}
+	tu.NoErr(t, fs.Close())
+
+	start := time.Now()
+	again := openWAL(t, dir)
+	took := time.Since(start)
+	_, entries, err := again.LoadState()
+	tu.NoErr(t, err)
+	tu.Eq(t, len(entries), n)
+	if took > 2*time.Second {
+		t.Fatalf("opening a log of %d entries took %v", n, took)
+	}
 }
