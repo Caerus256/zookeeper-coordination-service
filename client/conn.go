@@ -30,16 +30,28 @@ func (l *link) close() {
 	})
 }
 
-// attach makes l the live connection and starts its reader and pinger.
-func (c *Client) attach(l *link) {
+// errLinkLost means the connection went away under a request. Ops wait for
+// the reconnect and retry; callers only ever see ErrConnectionLoss.
+var errLinkLost = errors.New("zk: link lost")
+
+// attach makes l the live connection and starts its reader and pinger. It
+// returns false if the client was shut down meanwhile.
+func (c *Client) attach(l *link) bool {
 	c.mu.Lock()
+	if c.down || c.state == StateExpired || c.state == StateClosed {
+		c.mu.Unlock()
+		l.close()
+		return false
+	}
 	c.link = l
+	c.reconnecting = false
 	c.setStateLocked(StateConnected)
 	c.mu.Unlock()
 	c.log.Info("connected", "server", l.addr, "session", c.sessionID.Load())
 	c.wg.Add(2)
 	go c.reader(l)
 	go c.pinger(l)
+	return true
 }
 
 // reader takes frames off the wire. Responses wake their callers; events
@@ -100,8 +112,12 @@ func (c *Client) pinger(l *link) {
 	}
 }
 
-// pingXid marks pings, which have no caller waiting for them.
-const pingXid = -1
+// pingXid marks pings and setWatchesXid the SetWatches sent while
+// reconnecting. Nobody waits for their responses.
+const (
+	pingXid       = -1
+	setWatchesXid = -2
+)
 
 func (c *Client) noteZxid(z int64) {
 	for {
@@ -113,7 +129,7 @@ func (c *Client) noteZxid(z int64) {
 }
 
 func (c *Client) deliverResponse(r *proto.Response) {
-	if r.Xid == pingXid {
+	if r.Xid < 0 {
 		return
 	}
 	c.mu.Lock()
@@ -125,9 +141,9 @@ func (c *Client) deliverResponse(r *proto.Response) {
 	}
 }
 
-// linkLost handles a dead connection. Everything waiting on it fails with
-// ErrConnectionLoss. Reconnecting to another server is Task 13's job and
-// hooks in here.
+// linkLost handles a dead connection. Requests waiting on it are told to
+// retry once we're connected again, and unless we're closing, a goroutine
+// starts looking for another server.
 func (c *Client) linkLost(l *link, err error) {
 	c.mu.Lock()
 	if c.link != l {
@@ -139,12 +155,124 @@ func (c *Client) linkLost(l *link, err error) {
 	if c.state == StateConnected && !c.closing {
 		c.setStateLocked(StateDisconnected)
 	}
-	c.failPendingLocked(ErrConnectionLoss)
+	c.failPendingLocked(errLinkLost)
 	closing := c.closing
+	start := !closing && !c.down && !c.reconnecting && c.state == StateDisconnected
+	if start {
+		c.reconnecting = true
+		c.wg.Add(1)
+	}
 	c.mu.Unlock()
 	l.close()
 	if !closing {
 		c.log.Warn("connection lost", "server", l.addr, "err", err)
+	}
+	if start {
+		go c.reconnect()
+	}
+}
+
+// reconnect tries the servers in turn, starting with the one after the
+// server we lost, until one takes the session back. A server that's behind
+// our lastZxid or not serving says ErrNotReady and we move on (G4). If the
+// session is gone, we're expired.
+func (c *Client) reconnect() {
+	defer c.wg.Done()
+	backoff := 50 * time.Millisecond
+	for {
+		c.waitIfFrozen()
+		for i := 1; i <= len(c.servers); i++ {
+			select {
+			case <-c.closed:
+				return
+			default:
+			}
+			c.mu.Lock()
+			idx := (c.serverIdx + i) % len(c.servers)
+			c.mu.Unlock()
+			if c.tryResume(idx) {
+				return
+			}
+			if c.State() == StateExpired {
+				return
+			}
+		}
+		select {
+		case <-c.closed:
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, time.Second)
+	}
+}
+
+// tryResume resumes the session on servers[idx]. It returns true once we're
+// connected (or there's nothing left to do).
+func (c *Client) tryResume(idx int) bool {
+	addr := c.servers[idx]
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req := proto.ConnectRequest{
+		SessionID: c.sessionID.Load(),
+		TimeoutMs: int32(c.timeout / time.Millisecond),
+		LastZxid:  c.lastZxid.Load(),
+	}
+	l, resp, err := c.dial(ctx, addr, req)
+	if err != nil {
+		return false
+	}
+	switch resp.Err {
+	case proto.OK:
+	case proto.ErrSessionExpired:
+		l.close()
+		c.expire()
+		return true
+	default:
+		l.close()
+		return false
+	}
+
+	// Put our watches back before anything else goes out on this
+	// connection, so a retried read can't get ahead of them (G7).
+	c.mu.Lock()
+	sw := c.setWatchesLocked()
+	c.mu.Unlock()
+	if sw != nil {
+		if err := l.codec.Send(&proto.Request{Xid: setWatchesXid, Op: proto.OpSetWatches, SetWatches: sw}); err != nil {
+			l.close()
+			return false
+		}
+	}
+	c.mu.Lock()
+	c.serverIdx = idx
+	c.mu.Unlock()
+	if c.attach(l) {
+		c.log.Info("reconnected", "server", addr, "session", c.sessionID.Load())
+	}
+	return true
+}
+
+// waitConnected blocks until the client is connected again, or it can't be.
+func (c *Client) waitConnected(ctx context.Context) error {
+	for {
+		c.mu.Lock()
+		st, changed, down := c.state, c.stateChanged, c.down
+		c.mu.Unlock()
+		switch {
+		case st == StateConnected:
+			return nil
+		case st == StateExpired:
+			return ErrSessionExpired
+		case st == StateClosed || down:
+			return ErrClosed
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return errors.Join(ErrConnectionLoss, ctx.Err())
+		case <-c.closed:
+			return ErrClosed
+		}
 	}
 }
 
@@ -189,7 +317,7 @@ func (c *Client) roundTrip(ctx context.Context, req *proto.Request) (*proto.Resp
 	l := c.link
 	if l == nil {
 		c.mu.Unlock()
-		return nil, ErrConnectionLoss
+		return nil, errLinkLost
 	}
 	req.Xid = c.xid.Add(1)
 	if req.Xid <= 0 { // wrapped: skip 0 and the ping marker
@@ -203,7 +331,7 @@ func (c *Client) roundTrip(ctx context.Context, req *proto.Request) (*proto.Resp
 	if err := l.codec.Send(req); err != nil {
 		c.forget(req.Xid)
 		c.linkLost(l, err)
-		return nil, ErrConnectionLoss
+		return nil, errLinkLost
 	}
 	select {
 	case res := <-call.ch:
@@ -221,13 +349,19 @@ func (c *Client) forget(xid int32) {
 }
 
 // do runs a request, retrying while the server says ErrNotReady (no
-// leader yet, or a write that didn't get through the log in time). The
-// request keeps its xid-independent fields, including its seq, so a
-// retried write is applied once (G2).
+// leader yet, or a write that didn't get through the log in time) and
+// after the connection drops, until ctx runs out. The request keeps its
+// seq, so a retried write is applied once (G2).
 func (c *Client) do(ctx context.Context, req *proto.Request) (*proto.Response, error) {
 	backoff := 50 * time.Millisecond
 	for {
 		resp, err := c.roundTrip(ctx, req)
+		if errors.Is(err, errLinkLost) {
+			if err := c.waitConnected(ctx); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

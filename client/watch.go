@@ -20,6 +20,10 @@ type watchKey struct {
 // event, so delivering never blocks, and it's closed right after.
 type watch struct {
 	ch chan Event
+	// exist is set for an ExistsW on a node that wasn't there. After a
+	// reconnect the server needs to know, because for such a watch the node
+	// appearing is the change, not its zxid moving.
+	exist bool
 }
 
 // addWatch registers a local watch before the request goes out, because
@@ -94,6 +98,43 @@ func (c *Client) expireWatchesLocked() {
 			close(w.ch)
 		}
 	}
+}
+
+// markExistWatch notes that w was set on a node that didn't exist.
+func (c *Client) markExistWatch(w *watch) {
+	c.mu.Lock()
+	w.exist = true
+	c.mu.Unlock()
+}
+
+// setWatchesLocked lists every watch we have, for re-registering them on a
+// new server after a reconnect. RelZxid is the last zxid we saw: the server
+// fires anything that changed after it straight away.
+func (c *Client) setWatchesLocked() *proto.SetWatches {
+	if len(c.watches) == 0 {
+		return nil
+	}
+	sw := &proto.SetWatches{RelZxid: c.lastZxid.Load()}
+	for k, ws := range c.watches {
+		switch {
+		case k.kind == kindChild:
+			sw.Child = append(sw.Child, k.path)
+		case allExist(ws):
+			sw.Exist = append(sw.Exist, k.path)
+		default:
+			sw.Data = append(sw.Data, k.path)
+		}
+	}
+	return sw
+}
+
+func allExist(ws []*watch) bool {
+	for _, w := range ws {
+		if !w.exist {
+			return false
+		}
+	}
+	return true
 }
 
 // closeWatchesLocked closes every watch channel without an event (Close).

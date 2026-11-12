@@ -81,6 +81,9 @@ func (c *Client) ExistsW(ctx context.Context, path string) (bool, Stat, <-chan E
 		c.dropWatch(path, kindData, w)
 		return false, Stat{}, nil, err
 	}
+	if !resp.Exists {
+		c.markExistWatch(w)
+	}
 	return resp.Exists, resp.Stat, w.ch, nil
 }
 

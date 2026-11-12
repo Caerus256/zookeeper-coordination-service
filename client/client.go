@@ -76,12 +76,16 @@ type Client struct {
 
 	mu            sync.Mutex
 	state         State
+	stateChanged  chan struct{} // closed and replaced on every state change
 	stateWatchers []chan State
 	link          *link
+	serverIdx     int // index in servers of the one we're (last) connected to
+	reconnecting  bool
 	pending       map[int32]*call
 	watches       map[watchKey][]*watch
 	frozenUntil   time.Time
 	closing       bool // Close has started: a dropped link is expected
+	down          bool // shutdown has started: never reconnect again
 
 	expired     chan struct{}
 	expiredOnce sync.Once
@@ -107,13 +111,14 @@ func Connect(ctx context.Context, servers []string, opts ...Option) (*Client, er
 		return nil, errors.New("zk: no servers given")
 	}
 	c := &Client{
-		opts:    defaultOptions(),
-		servers: append([]string(nil), servers...),
-		state:   StateConnecting,
-		pending: map[int32]*call{},
-		watches: map[watchKey][]*watch{},
-		expired: make(chan struct{}),
-		closed:  make(chan struct{}),
+		opts:         defaultOptions(),
+		servers:      append([]string(nil), servers...),
+		state:        StateConnecting,
+		pending:      map[int32]*call{},
+		stateChanged: make(chan struct{}),
+		watches:      map[watchKey][]*watch{},
+		expired:      make(chan struct{}),
+		closed:       make(chan struct{}),
 	}
 	for _, o := range opts {
 		o(&c.opts)
@@ -126,7 +131,7 @@ func Connect(ctx context.Context, servers []string, opts ...Option) (*Client, er
 	backoff := 50 * time.Millisecond
 	var lastErr error
 	for {
-		for _, addr := range c.servers {
+		for i, addr := range c.servers {
 			req := proto.ConnectRequest{TimeoutMs: int32(c.opts.sessionTimeout / time.Millisecond)}
 			l, resp, err := c.dial(ctx, addr, req)
 			if err != nil {
@@ -144,6 +149,7 @@ func Connect(ctx context.Context, servers []string, opts ...Option) (*Client, er
 			}
 			c.sessionID.Store(resp.SessionID)
 			c.timeout = time.Duration(resp.TimeoutMs) * time.Millisecond
+			c.serverIdx = i
 			c.attach(l)
 			return c, nil
 		}
@@ -223,6 +229,8 @@ func (c *Client) setStateLocked(s State) {
 	}
 	c.log.Debug("state change", "from", c.state, "to", s, "session", c.sessionID.Load())
 	c.state = s
+	close(c.stateChanged)
+	c.stateChanged = make(chan struct{})
 	for _, ch := range c.stateWatchers {
 		select {
 		case ch <- s:
@@ -262,6 +270,7 @@ func (c *Client) Abandon() {
 // shutdown moves to a final state and tears everything down.
 func (c *Client) shutdown(st State, pendingErr error) {
 	c.mu.Lock()
+	c.down = true
 	l := c.link
 	c.link = nil
 	if c.state != StateExpired || st == StateClosed {
