@@ -21,9 +21,13 @@ What we promise, precisely:
 
 ## G4. Read-your-writes and monotonic reads, even across servers
 
-Every response carries the server's `lastApplied` zxid, and the client remembers the largest one it has seen as `lastZxid`. Right after connecting, `lastZxid` is the session id, because that's the log index of the session's own CreateSession. Watch events don't move `lastZxid`; only responses do.
+Every response carries the server's `lastApplied` zxid, and every watch event carries the zxid of the change that fired it. The client keeps two numbers:
+- `seenZxid`, the highest zxid in any response or event. It's what the app may already know about.
+- `lastZxid`, the highest zxid in a response. Every event up to there has been delivered.
 
-A server won't take a reconnecting session while its `lastApplied` is behind the client's `lastZxid` or behind the session id. It waits up to `CatchUpWait` and then returns `ErrNotReady`, and the client tries another server. So a client never sees older state than it has already seen, even after switching servers, and a server that's merely behind never calls a live session expired.
+Both start at the session id, because that's the log index of the session's own CreateSession. They only differ while one log entry's watch events are still arriving.
+
+A reconnect sends `seenZxid`. A server won't take the session while its `lastApplied` is behind that or behind the session id. It waits up to `CatchUpWait` and then returns `ErrNotReady`, and the client tries another server. So a client never sees older state than it has already seen, even after switching servers, and a server that's merely behind never calls a live session expired.
 
 ## G5. Plain reads are sequentially consistent, not linearizable
 

@@ -43,13 +43,13 @@ This is how the service is put together: what each package does, what happens on
 3. If S is the leader it calls `raft.Propose`, which saves the entry to disk. Otherwise it sends the command to the leader with `Peer.Forward`, and the leader fills in the timestamp. Every replica uses that same timestamp, so applying stays deterministic.
 4. The leader's replicator for each peer sends the entry. Once a majority has it and it's from the current term, it's committed, and the leader tells the followers straight away rather than waiting for the next heartbeat.
 5. Every server's applier hands committed entries to its apply loop in order, which calls `FSM.Apply`. When S applies the entry with its `ProposalID`, it gives the result to the waiter, and the response goes back to the client.
-6. If the leader dies before S hears back, S's wait times out and the client retries with the same sequence number. If the first try did commit, the FSM's duplicate table hands back its original result, so the write happens once.
+6. If the leader dies before S hears back, S stops waiting as soon as it sees a new term (or after `ProposeTimeout` at the latest), answers "not ready", and the client retries with the same sequence number. If the first try did commit, the FSM's duplicate table hands back its original result, so the write happens once.
 
 ## A read
 
 Reads are answered from S's own copy of the tree, under the FSM's read lock. A read that sets a watch registers it under that same lock, so a write can't be applied between the read and the registration. That's why a client always either sees the new data or gets the event.
 
-A plain read can miss writes S hasn't applied yet (G5). `Sync` goes through the log as a no-op, and a read after it sees everything committed before the `Sync` (G6). Every response carries S's `lastApplied` zxid, and the client remembers the largest it has seen. It starts at the session id, which is the index of the session's CreateSession. A server won't take a reconnecting client until it has applied at least that far, so a client never goes back in time, and a server that's merely behind never calls a live session expired (G4).
+A plain read can miss writes S hasn't applied yet (G5). `Sync` goes through the log as a no-op, and a read after it sees everything committed before the `Sync` (G6). Every response carries S's `lastApplied` zxid, and the client remembers the largest it has seen. It starts at the session id, which is the index of the session's CreateSession, and also counts zxids from watch events. A server won't take a reconnecting client until it has applied at least that far, so a client never goes back in time, and a server that's merely behind never calls a live session expired (G4).
 
 ## A session
 
@@ -64,7 +64,9 @@ Watches live only on the server the client is connected to. Applying a change fi
 
 When a client reconnects, it sends `SetWatches` with its watch paths and its `lastZxid`, before retrying anything else. The new server fires straight away for any watched node that changed after that zxid, and registers the rest again (G7).
 
-`lastZxid` only moves forward on responses, never on watch events. One log entry can fire several watches. If the connection dropped between their events and the client had counted the entry as seen, `SetWatches` would skip the ones it never got. Responses and events share one ordered stream, so a response with a zxid at or past an entry always comes after all of that entry's events.
+The client keeps two zxids for this, because "I saw a change" and "I got every notification for that change" aren't the same thing. One log entry can fire several watches, and the connection can drop between their events.
+- The reconnect asks for a server that has applied everything the client has seen, events included (`seenZxid`). Otherwise the app could hear about a change and then read the old value from a lagging server.
+- `SetWatches` replays from the last zxid seen in a response (`lastZxid`). Responses and events share one ordered stream, so a response at or past an entry always comes after all of that entry's events. Replaying from an event's zxid instead would skip the watches whose events never arrived.
 
 ## Goroutines and locks
 
