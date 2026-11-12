@@ -4,7 +4,7 @@
 
 | Command | What runs | Time |
 |---|---|---|
-| `make check` | gofmt, go vet, staticcheck, then every unit and cluster test with the race detector (151 tests) | about 2 min |
+| `make check` | gofmt, go vet, staticcheck, then every unit and cluster test with the race detector (153 tests) | about 2 min |
 | `make stress` | The two Raft stress tests (Figure 8 and churn), 50 times each with the race detector | about 15 min |
 | `make e2e` | Builds the binaries and runs the 9 end-to-end tests on real `zkserver` processes | about 25 s |
 | `make lin` | The 6 consistency tests, with Porcupine checking the histories | a few minutes |
@@ -31,12 +31,12 @@ Run `make check` before every push. Run the others before a milestone and before
 | G5 plain reads may be stale, but not for long | `TestPartitionedServerStopsServing`, `TestLeaderStepsDownWithoutQuorum`, `TestE2EMajorityLoss` |
 | G6 Sync then read is linearizable | `TestSyncThenGetIsFresh`, `TestLinearizableUnderFaults` |
 | G7 watches | `TestWriteCannotLandBetweenReadAndWatch`, `TestEventCountsForReconnectButNotForSetWatches`, `TestReconnectNeedsSetWatchesAck`, `TestWatchEventPrecedesNewData`, `TestMissedChangeFiresOnSetWatches`, `TestWatchSurvivesReconnect`, `TestNoLostWatchUnderFaults` |
-| G8 sessions and ephemeral nodes | `TestExpiryDecidedOnceAcrossServers`, `TestSessionSurvivesLeaderFailover`, `TestCloseSessionSkipsNodesDeletedByOthers`, `TestReconnectRacingExpiry`, `TestE2ESessionExpiry` |
+| G8 sessions and ephemeral nodes | `TestExpiryDecidedOnceAcrossServers`, `TestSessionSurvivesLeaderFailover`, `TestCloseSessionSkipsNodesDeletedByOthers`, `TestReconnectRacingExpiry`, `TestResumeRacingExpiryAnswersExpired`, `TestE2ESessionExpiry` |
 | G9 works while a majority is up | `TestEvenSplit4`, `TestNoMajorityNoWrites`, `TestE2EMajorityLoss` |
 | Recipes | `TestLockMutualExclusion`, `TestUnlockCanBeRetried`, `TestResignCanBeRetried`, `TestNoHerdEffect`, `TestPredecessorVanishesBeforeWatch`, `TestElectionFailover`, `TestE2ELockHandoff`, `TestE2EElection` |
-| Restart from disk | `TestWALTornTail`, `TestWALCorruptCRC`, `TestPersistRestartAll`, `TestRestartKeepsDataOnDisk`, `TestE2EStartKillRestart` |
+| Restart from disk | `TestWALTornTail`, `TestWALCorruptCRC`, `TestWALLoadIsNotQuadratic`, `TestPersistRestartAll`, `TestRestartKeepsDataOnDisk`, `TestE2EStartKillRestart` |
 
-The plan's list of things that are easy to get wrong (RF-1 to RF-5) maps to: RF-1 `TestWriteCannotLandBetweenReadAndWatch`, RF-2 `TestSlowConsumerDoesNotStallApply`, RF-3 `TestRetryAfterDroppedReplyCreatesOnce`, RF-4 `TestReconnectRacingExpiry`, RF-5 `TestPartitionedServerStopsServing` and `TestRestartedServerDoesNotServeUntilCaughtUp`.
+The plan's list of things that are easy to get wrong (RF-1 to RF-5) maps to: RF-1 `TestWriteCannotLandBetweenReadAndWatch`, RF-2 `TestSlowConsumerDoesNotStallApply`, RF-3 `TestRetryAfterDroppedReplyCreatesOnce`, RF-4 `TestReconnectRacingExpiry` and `TestResumeRacingExpiryAnswersExpired`, RF-5 `TestPartitionedServerStopsServing` and `TestRestartedServerDoesNotServeUntilCaughtUp`.
 
 ## Checking that the tests can fail
 
@@ -74,6 +74,11 @@ A third review found that the client never looked at the answer to `SetWatches`.
 While rerunning everything after these fixes, `TestE2ELeaderCrash` sometimes saw writes stop for 3 s instead of about 0.3 s. When the leader died after taking a write but before committing it, the server waited out the whole `ProposeTimeout`. It now gives up as soon as the Raft term changes, and `TestLostWriteFailsFastWhenTermChanges` checks that.
 
 The review also pointed out that G3 promised more than the code does for concurrent calls during a reconnect. `guarantees.md` now states exactly what holds.
+
+Two more came up in a last pass over the code:
+
+- **A resume could race an expiry.** The handshake checked that the session existed and then attached the connection. If the CloseSession was applied in between, the apply loop found no connection to tell, and the client stayed connected to a session that was gone, with its ephemeral nodes deleted. `TestReconnectRacingExpiry` never hit this because the gap is tiny. The handshake now checks again after attaching, and `TestResumeRacingExpiryAnswersExpired` uses a hook to land the expiry right in the gap.
+- **Opening a long log was quadratic.** Replaying each entry scanned the whole log, so 100,000 entries took about 23 s to open. Now it only truncates when an entry really replaces something, and the same log opens in about 11 ms (`TestWALLoadIsNotQuadratic`).
 
 ## Known gaps
 
