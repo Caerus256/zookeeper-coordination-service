@@ -1,11 +1,11 @@
 // zkcli is the command-line client, plus the tools for running a local
-// cluster, the recipe demos and (later) the benchmarks.
+// cluster, the recipe demos and the benchmarks.
 //
 //	zkcli [-servers a,b,c] [-timeout 5s] [-fixed] <command> [args]
 //
 // Data commands: create, get, set, delete, ls, stat, sync, info, watch, hold.
 // Cluster commands: zkcli cluster [-dir DIR] start|stop|kill|restart|status|leader|wipe.
-// Recipe demos: lock, elect.
+// Recipe demos: lock, elect. Benchmarks: bench latency, bench failover.
 package main
 
 import (
@@ -43,6 +43,8 @@ data:     create [-e] [-s] PATH DATA | get [-w] PATH | set PATH DATA [-v N]
 cluster:  cluster [-dir DIR] [-bin ZKSERVER] start [-n 3] | stop | kill ID |
           restart ID | status | leader | wipe
 recipes:  lock -dir DIR -id ID [-hold 5s] | elect -dir DIR -id ID
+bench:    bench latency [-n 3] [-op create,set,...] [-target leader,follower] [-clients 1]
+          bench failover [-n 3] [-trials 20] [-writer-on-leader]
 `
 
 func run(args []string, out, errOut io.Writer) int {
@@ -70,6 +72,8 @@ func run(args []string, out, errOut io.Writer) int {
 		err = c.lock(rest)
 	case "elect":
 		err = c.elect(rest)
+	case "bench":
+		err = c.bench(rest)
 	default:
 		err = c.data(cmd, rest)
 	}
