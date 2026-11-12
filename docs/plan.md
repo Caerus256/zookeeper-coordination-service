@@ -594,7 +594,12 @@ func TestSyncThenGetIsFresh(t *testing.T)          // A on server 1 Sets /a; B o
 func TestExpiredSurfaced(t *testing.T)            // Freeze(timeout+1s) → Expired() closed, outstanding watch gets EventSessionExpired, Get → ErrSessionExpired
 ```
 
-- [ ] Done: `go test -race -count=3 ./client/` passes
+- [x] Done (Nov 12): `go test -race -count=3 ./client/` passes.
+
+Notes from doing it:
+- Instead of resending pending requests from the reconnect code, every op that was waiting retries itself once the client is connected again. Writes still go one at a time with the same seq, so the result is the same; only the order between ops from different goroutines isn't fixed, and nothing promised it was.
+- The client remembers which `ExistsW` watches were set on a missing node, so `SetWatches` can send them as Exist watches.
+- Planting bugs showed `TestInFlightWriteDuringLeaderKill` rarely catches "new seq on retry" (the kill seldom lands between commit and reply), and `TestMonotonicReadsAcrossServers` doesn't catch a missing `LastZxid` (the restarted server is caught up before it serves). Two deterministic tests cover those: `TestRetryAfterDroppedReplyCreatesOnce` (a server drops the reply after applying a create) and `TestReconnectSendsLastZxid` (a fake server records the reconnect request).
 
 ### Task 14: Lock and leader election recipes (`recipes`)
 
