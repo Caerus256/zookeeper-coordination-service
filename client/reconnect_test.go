@@ -355,3 +355,102 @@ func TestReconnectSendsLastZxid(t *testing.T) {
 		t.Fatal("ErrSessionExpired from the server didn't expire the client")
 	}
 }
+
+// fakeServer accepts one connection and runs script on it.
+func fakeServer(t *testing.T, script func(codec *proto.Codec)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	tu.NoErr(t, err)
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		nc, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer nc.Close()
+		script(proto.NewCodec(nc))
+	}()
+	return ln.Addr().String()
+}
+
+// The session id is the index of its CreateSession, so a client that has
+// done nothing else since connecting has still "seen" that index. Its
+// reconnect has to say so, or a lagging server would call the session
+// expired.
+func TestConnectRemembersSessionIndex(t *testing.T) {
+	cl := cluster.NewInProcess(t, 1)
+	got := make(chan proto.ConnectRequest, 1)
+	fake := fakeServer(t, func(codec *proto.Codec) {
+		req, err := proto.Recv[proto.ConnectRequest](codec)
+		if err == nil {
+			got <- *req
+			codec.Send(&proto.ConnectResponse{Err: proto.ErrSessionExpired})
+		}
+	})
+	c := connectTo(t, []string{cl.Addr(1), fake}, client.WithFixedOrder())
+	cl.Kill(1) // before the client has done anything
+	select {
+	case req := <-got:
+		if req.LastZxid < c.SessionID() {
+			t.Fatalf("reconnect sent LastZxid %d, below the session's own creation index %d", req.LastZxid, c.SessionID())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the client never tried the second server")
+	}
+}
+
+// One log entry can fire several watches. If the connection drops after the
+// first event, the client must not count that entry as seen, or SetWatches
+// on the next server would skip the watches it never heard about.
+func TestEventDoesNotMoveLastZxid(t *testing.T) {
+	const changeZxid = 50
+	setWatches := make(chan proto.SetWatches, 1)
+	first := fakeServer(t, func(codec *proto.Codec) {
+		if _, err := proto.Recv[proto.ConnectRequest](codec); err != nil {
+			return
+		}
+		codec.Send(&proto.ConnectResponse{SessionID: 7, TimeoutMs: 5000})
+		for range 2 { // ChildrenW /a and ChildrenW /b
+			req, err := proto.Recv[proto.Request](codec)
+			if err != nil {
+				return
+			}
+			codec.Send(&proto.ServerFrame{Resp: &proto.Response{Xid: req.Xid, Zxid: 10}})
+		}
+		// The entry at 50 changed both; the connection dies after the first event.
+		codec.Send(&proto.ServerFrame{Event: &proto.WatchEvent{Type: proto.EventNodeChildrenChanged, Path: "/a", Zxid: changeZxid}})
+	})
+	second := fakeServer(t, func(codec *proto.Codec) {
+		if _, err := proto.Recv[proto.ConnectRequest](codec); err != nil {
+			return
+		}
+		codec.Send(&proto.ConnectResponse{SessionID: 7, TimeoutMs: 5000})
+		for {
+			req, err := proto.Recv[proto.Request](codec)
+			if err != nil {
+				return
+			}
+			if req.Op == proto.OpSetWatches && req.SetWatches != nil {
+				setWatches <- *req.SetWatches
+				return
+			}
+		}
+	})
+
+	c := connectTo(t, []string{first, second}, client.WithFixedOrder())
+	_, _, chA, err := c.ChildrenW(ctxT(t), "/a")
+	tu.NoErr(t, err)
+	_, _, _, err = c.ChildrenW(ctxT(t), "/b")
+	tu.NoErr(t, err)
+	tu.Eq(t, recvEvent(t, chA, 5*time.Second).Path, "/a")
+
+	select {
+	case sw := <-setWatches:
+		tu.Eq(t, sw.Child, []string{"/b"})
+		if sw.RelZxid >= changeZxid {
+			t.Fatalf("SetWatches sent RelZxid %d, so the server would skip /b's change at %d", sw.RelZxid, changeZxid)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the client never re-registered its watches")
+	}
+}

@@ -79,7 +79,10 @@ func (c *Client) reader(l *link) {
 			c.noteZxid(f.Resp.Zxid)
 			c.deliverResponse(f.Resp)
 		case f.Event != nil:
-			c.noteZxid(f.Event.Zxid)
+			// Events don't move lastZxid, only responses do. One log entry can
+			// fire several watches, and if the connection drops between their
+			// events, counting the entry as seen would make SetWatches skip the
+			// rest. Any response with a higher zxid comes after all of them.
 			if f.Event.Type == proto.EventSessionExpired {
 				c.expire()
 				return

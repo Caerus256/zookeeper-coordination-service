@@ -148,6 +148,9 @@ func Connect(ctx context.Context, servers []string, opts ...Option) (*Client, er
 				return nil, fmt.Errorf("zk: connect to %s: %w", addr, codeErr(resp.Err))
 			}
 			c.sessionID.Store(resp.SessionID)
+			// The session id is the log index of its CreateSession, so we've
+			// already seen at least that far.
+			c.noteZxid(resp.SessionID)
 			c.timeout = time.Duration(resp.TimeoutMs) * time.Millisecond
 			c.serverIdx = i
 			c.attach(l)

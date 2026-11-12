@@ -82,8 +82,24 @@ func TestExpiredSessionNotified(t *testing.T) {
 
 func TestReconnectUnknownSession(t *testing.T) {
 	s := startServer(t, nil)
+	owner := newSession(t, s.ClientAddr(), 5000)
+	r := owner.create("/x", nil, proto.ModePersistent)
+	tu.Eq(t, r.Err, proto.OK)
+	// An index this server has applied, but not a CreateSession: no such session.
 	c := dialRaw(t, s.ClientAddr())
-	tu.Eq(t, c.connect(proto.ConnectRequest{SessionID: 999, TimeoutMs: 5000}).Err, proto.ErrSessionExpired)
+	tu.Eq(t, c.connect(proto.ConnectRequest{SessionID: r.Zxid, TimeoutMs: 5000}).Err, proto.ErrSessionExpired)
+}
+
+// A session id is the log index of its CreateSession. A server that hasn't
+// applied that far can't know the session yet, so it must say "not ready"
+// (try another server) rather than "expired", which would end the session
+// for good even though the majority still has it.
+func TestResumeWaitsUntilSessionCreated(t *testing.T) {
+	const wait = 300 * time.Millisecond
+	s := startServer(t, func(cfg *Config) { cfg.CatchUpWait = wait })
+	ahead := int64(s.Info().LastApplied) + 1000
+	c := dialRaw(t, s.ClientAddr())
+	tu.Eq(t, c.connect(proto.ConnectRequest{SessionID: ahead, TimeoutMs: 5000}).Err, proto.ErrNotReady)
 }
 
 func TestReconnectBehindClientZxid(t *testing.T) {

@@ -50,7 +50,10 @@ func (c *conn) handshake() bool {
 		}
 		sessionID = res.SessionID
 	} else {
-		if !s.waitCaughtUp(req.LastZxid) {
+		// The session id is the index of its CreateSession, so a server that
+		// hasn't applied that far can't know the session yet. It must say "not
+		// ready" (try another server), not "expired", which is final (G4, G8).
+		if !s.waitCaughtUp(max(req.LastZxid, req.SessionID)) {
 			return reply(proto.ConnectResponse{Err: proto.ErrNotReady})
 		}
 		var ok bool
