@@ -34,10 +34,10 @@ Task numbers are from `docs/plan.md`, and the G numbers are from `docs/guarantee
 | Consensus-ordered write log | T5 to T7, T11 | Raft safety checker, `TestReplicasConverge` |
 | Persistent, ephemeral and sequential nodes | T2, T4 | `TestSequentialNames`, `TestEphemeralOwnerAndNoChildren` |
 | One-shot change watches | T3, T4, T9, T12, T13 | `TestClientWatchOneShot`, `TestNoLostWatchUnderConcurrentWrites`, `TestWatchSurvivesReconnect` |
-| Ephemerals tied to sessions and removed after a replicated expiry decision | T4, T10, T11 | `TestExpiryDecidedOnceAcrossServers`, demo D3 |
-| Lock and election with sequential ephemerals, each contender watching its predecessor | T14 | `TestNoHerdEffect`, `TestPredecessorVanishesBeforeWatch`, demos D5 and D6 |
-| Demos of server failure, session expiry and reconnection | T16 | demos D1 to D4 and D7 (scripts and e2e tests) |
-| Read freshness and per-client ordering stated precisely | T1, T13 | G3 to G6 in `docs/guarantees.md`, `TestMonotonicReadsAcrossServers`, `TestSyncThenGetIsFresh` |
-| Operation latency and failover time | T18 | `results/*.csv`, `docs/results.md` |
+| Ephemerals tied to sessions and removed after a replicated expiry decision | T4, T10, T11, T16 | `TestExpiryDecidedOnceAcrossServers`, `TestE2ESessionExpiry`, `scripts/demo-session-expiry.sh` |
+| Lock and election with sequential ephemerals, each contender watching its predecessor | T14, T16 | `TestNoHerdEffect`, `TestPredecessorVanishesBeforeWatch`, `scripts/demo-lock.sh`, `scripts/demo-election.sh` |
+| Demos of server failure, session expiry and reconnection | T16 | `scripts/demo-leader-crash.sh`, `demo-follower-restart.sh`, `demo-session-expiry.sh`, `demo-reconnect.sh`, `demo-majority-loss.sh`, each with an e2e test; see `docs/demo-runbook.md` |
+| Read freshness and per-client ordering stated precisely | T1, T13, T17 | G3 to G6 in `docs/guarantees.md`, `TestMonotonicReadsAcrossServers`, `TestSyncThenGetIsFresh`, `TestLinearizableUnderFaults`, `TestPlainReadsMonotonicPerClient` |
+| Operation latency and failover time | T18 | `results/latency.csv`, `results/failover.csv`, `docs/results.md` (N=3 and N=5) |
 | Restart recovery, retried requests, losing a majority | T7, T10, T11, T13, T16 | `TestWALTornTail`, `TestDroppedResponseRetrySafe`, `TestInFlightWriteDuringLeaderKill`, demo D7 |
-| Requirements, architecture, design decision and test plan docs | T1, T19 | `docs/*.md` |
+| Requirements, architecture, design decision and test plan docs | T1, T19 | `docs/requirements.md`, `architecture.md`, `design-decisions.md`, `test-plan.md` |
