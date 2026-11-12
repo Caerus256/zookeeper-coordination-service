@@ -4,7 +4,7 @@
 
 | Command | What runs | Time |
 |---|---|---|
-| `make check` | gofmt, go vet, staticcheck, then every unit and cluster test with the race detector (150 tests) | about 2 min |
+| `make check` | gofmt, go vet, staticcheck, then every unit and cluster test with the race detector (151 tests) | about 2 min |
 | `make stress` | The two Raft stress tests (Figure 8 and churn), 50 times each with the race detector | about 15 min |
 | `make e2e` | Builds the binaries and runs the 9 end-to-end tests on real `zkserver` processes | about 25 s |
 | `make lin` | The 6 consistency tests, with Porcupine checking the histories | a few minutes |
@@ -30,7 +30,7 @@ Run `make check` before every push. Run the others before a milestone and before
 | G4 never going back in time | `TestReconnectBehindClientZxid`, `TestReconnectSendsLastZxid`, `TestConnectRemembersSessionIndex`, `TestResumeWaitsUntilSessionCreated`, `TestMonotonicReadsAcrossServers`, `TestRestartedServerDoesNotServeUntilCaughtUp` |
 | G5 plain reads may be stale, but not for long | `TestPartitionedServerStopsServing`, `TestLeaderStepsDownWithoutQuorum`, `TestE2EMajorityLoss` |
 | G6 Sync then read is linearizable | `TestSyncThenGetIsFresh`, `TestLinearizableUnderFaults` |
-| G7 watches | `TestWriteCannotLandBetweenReadAndWatch`, `TestEventCountsForReconnectButNotForSetWatches`, `TestWatchEventPrecedesNewData`, `TestMissedChangeFiresOnSetWatches`, `TestWatchSurvivesReconnect`, `TestNoLostWatchUnderFaults` |
+| G7 watches | `TestWriteCannotLandBetweenReadAndWatch`, `TestEventCountsForReconnectButNotForSetWatches`, `TestReconnectNeedsSetWatchesAck`, `TestWatchEventPrecedesNewData`, `TestMissedChangeFiresOnSetWatches`, `TestWatchSurvivesReconnect`, `TestNoLostWatchUnderFaults` |
 | G8 sessions and ephemeral nodes | `TestExpiryDecidedOnceAcrossServers`, `TestSessionSurvivesLeaderFailover`, `TestCloseSessionSkipsNodesDeletedByOthers`, `TestReconnectRacingExpiry`, `TestE2ESessionExpiry` |
 | G9 works while a majority is up | `TestEvenSplit4`, `TestNoMajorityNoWrites`, `TestE2EMajorityLoss` |
 | Recipes | `TestLockMutualExclusion`, `TestUnlockCanBeRetried`, `TestResignCanBeRetried`, `TestNoHerdEffect`, `TestPredecessorVanishesBeforeWatch`, `TestElectionFailover`, `TestE2ELockHandoff`, `TestE2EElection` |
@@ -68,6 +68,8 @@ A separate review of the finished project found three bugs our tests had missed.
 - **A failed Unlock or Resign couldn't be retried.** They forgot their node even when the delete failed, which could leave the queue stuck behind a node nobody would delete (`TestUnlockCanBeRetried`, `TestResignCanBeRetried`).
 
 Trying the review's suggested version-conflict demo also turned up a CLI bug: `zkcli set PATH DATA -v N`, the form the help text shows, was rejected because flags only worked before the arguments. `TestFlagsAfterArguments` and `TestE2ECLI` cover it now.
+
+A third review found that the client never looked at the answer to `SetWatches`. On five servers, a follower took a reconnecting session, lost contact with the cluster for a moment and answered "not ready". The client marked itself connected anyway, and later read the new value on that connection without its watch ever firing. A lock waiter could sleep forever that way. Now the reconnect waits for an OK and otherwise tries another server (`TestReconnectNeedsSetWatchesAck`).
 
 While rerunning everything after these fixes, `TestE2ELeaderCrash` sometimes saw writes stop for 3 s instead of about 0.3 s. When the leader died after taking a write but before committing it, the server waited out the whole `ProposeTimeout`. It now gives up as soon as the Raft term changes, and `TestLostWriteFailsFastWhenTermChanges` checks that.
 

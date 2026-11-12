@@ -39,7 +39,7 @@ Plain reads come from the server's local copy, so they can miss other clients' w
 
 ## G7. Watches
 
-A watch fires once and delivers at most one event. Events go out on the same ordered stream as responses, so the client gets the event before any response that shows the change. Several changes can collapse into one event. After a reconnect, the client re-registers its watches along with `lastZxid`, and the server fires straight away for anything the client missed. The one gap, which ZooKeeper has too, is a node that was created and deleted entirely while the client was disconnected.
+A watch fires once and delivers at most one event. Events go out on the same ordered stream as responses, so the client gets the event before any response that shows the change. Several changes can collapse into one event. After a reconnect, the client re-registers its watches along with `lastZxid`, and the server fires straight away for anything the client missed. The client doesn't count itself as connected until the server confirms this. If the server can't do it right then, the client tries another server. The one gap, which ZooKeeper has too, is a node that was created and deleted entirely while the client was disconnected.
 
 ## G8. Sessions and ephemeral nodes
 

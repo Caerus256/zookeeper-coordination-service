@@ -62,7 +62,7 @@ A plain read can miss writes S hasn't applied yet (G5). `Sync` goes through the 
 
 Watches live only on the server the client is connected to. Applying a change fires the matching watches while the FSM's write lock is still held, and events go out on the same ordered stream as responses.
 
-When a client reconnects, it sends `SetWatches` with its watch paths and its `lastZxid`, before retrying anything else. The new server fires straight away for any watched node that changed after that zxid, and registers the rest again (G7).
+When a client reconnects, it sends `SetWatches` with its watch paths and its `lastZxid`, before retrying anything else. The new server fires straight away for any watched node that changed after that zxid, and registers the rest again (G7). The reconnect only counts as done once the server answers OK. A server that took the session but then lost its leader answers "not ready", and the client moves on to another server, replaying from the same zxid.
 
 The client keeps two zxids for this, because "I saw a change" and "I got every notification for that change" aren't the same thing. One log entry can fire several watches, and the connection can drop between their events.
 - The reconnect asks for a server that has applied everything the client has seen, events included (`seenZxid`). Otherwise the app could hear about a change and then read the old value from a lagging server.
