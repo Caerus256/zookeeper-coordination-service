@@ -97,6 +97,9 @@ func New(cfg Config) (*Server, error) {
 		})
 		if err != nil {
 			cancel()
+			if s.storage != nil {
+				s.storage.Close()
+			}
 			return nil, err
 		}
 		s.raftNode = node
@@ -267,9 +270,11 @@ func (s *Server) sessionTimeout(id int64) (time.Duration, bool) {
 	return 0, false
 }
 
-// openStorage opens the Raft log in dir. Until the on-disk WAL (Task 7)
-// lands this is an in-memory log, so a real restart starts empty.
+// openStorage opens the Raft log in dir, so a restarted server comes back
+// with its log.
 func openStorage(dir string, fsync bool) (raft.Storage, error) {
-	_, _ = dir, fsync
-	return raft.NewMemStorage(), nil
+	if dir == "" {
+		return nil, errors.New("server: Config.DataDir is empty; Raft needs somewhere to keep its log")
+	}
+	return raft.OpenFileStorage(dir, fsync)
 }
