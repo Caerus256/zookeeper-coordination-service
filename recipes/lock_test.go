@@ -1,6 +1,7 @@
 package recipes
 
 import (
+	"context"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -155,4 +156,24 @@ func TestLostClosesOnExpiry(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		t.Fatal("Lost() wasn't closed after the session expired")
 	}
+}
+
+// If Unlock fails (here its ctx has already run out), we still hold the
+// lock, so a later Unlock must work and let the next waiter in.
+func TestUnlockCanBeRetried(t *testing.T) {
+	cl := cluster.NewInProcess(t, 3)
+	m := NewMutex(clientOn(t, cl, 0), "/locks/retry")
+	tu.NoErr(t, m.Lock(ctxT(t)))
+
+	dead, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := m.Unlock(dead); err == nil {
+		t.Fatal("Unlock with a cancelled ctx said it worked")
+	}
+	tu.NoErr(t, m.Unlock(ctxT(t)))
+
+	next := NewMutex(clientOn(t, cl, 1), "/locks/retry")
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	tu.NoErr(t, next.Lock(ctx))
 }

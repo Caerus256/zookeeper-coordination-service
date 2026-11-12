@@ -1,6 +1,7 @@
 package recipes
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -122,5 +123,28 @@ func TestResignHandsOver(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the other candidate never took over after Resign")
+	}
+}
+
+func TestResignCanBeRetried(t *testing.T) {
+	cl := cluster.NewInProcess(t, 3)
+	cands := campaign(t, cl, 2)
+	first := waitLeader(t, cands, 5*time.Second)
+	other := cands[0]
+	if other == first {
+		other = cands[1]
+	}
+
+	dead, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := first.e.Resign(dead); err == nil {
+		t.Fatal("Resign with a cancelled ctx said it worked")
+	}
+	tu.NoErr(t, first.e.Resign(ctxT(t)))
+	select {
+	case err := <-other.lead:
+		tu.NoErr(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("the other candidate never took over after the retried Resign")
 	}
 }

@@ -49,13 +49,13 @@ func (e *Candidate) Resign(ctx context.Context) error {
 	if e.name == "" {
 		return errors.New("recipes: Resign called while not leading")
 	}
-	close(e.done)
 	err := e.c.Delete(ctx, e.dir+"/"+e.name, -1)
-	e.name = ""
-	if errors.Is(err, client.ErrNoNode) {
-		return nil
+	if err != nil && !released(err) {
+		return err // we may still lead: keep the node so Resign can be retried
 	}
-	return err
+	e.name = ""
+	close(e.done)
+	return nil
 }
 
 // Leader returns the id of the current leader, from this client's server.

@@ -55,13 +55,19 @@ func (m *Mutex) Unlock(ctx context.Context) error {
 	if m.name == "" {
 		return errors.New("recipes: Unlock called without holding the lock")
 	}
-	close(m.done)
 	err := m.c.Delete(ctx, m.dir+"/"+m.name, -1)
-	m.name = ""
-	if errors.Is(err, client.ErrNoNode) {
-		return nil // our session already ended and took the node with it
+	if err != nil && !released(err) {
+		return err // we may still hold it: keep the node so Unlock can be retried
 	}
-	return err
+	m.name = ""
+	close(m.done)
+	return nil
+}
+
+// released reports whether a failed delete still means our node is gone:
+// someone already deleted it, or our session ended and took it with it.
+func released(err error) bool {
+	return errors.Is(err, client.ErrNoNode) || errors.Is(err, client.ErrSessionExpired)
 }
 
 // Token is the sequence number of our lock node. Each new holder of the
