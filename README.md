@@ -76,4 +76,4 @@ We ran three servers on one machine and connected a single client to the leader.
 
 See the [benchmark results](docs/results.md) for the other configurations and the commands we used. The [architecture notes](docs/architecture.md) explain how requests move through the cluster and [the guarantees](docs/guarantees.md) cover what a client can rely on after a failure.
 
-This is a course project for a trusted network. The servers use a fixed membership and have no authentication or TLS. They speak their own protocol, so use the client in this repo.
+The service is meant for a trusted network. The servers use a fixed membership and have no authentication or TLS. They speak their own protocol, so use the client in this repo.
